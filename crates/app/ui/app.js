@@ -133,13 +133,32 @@ function hotkeyWarning(combo) {
   return /^F([1-9]|1[0-2])$/.test(key) ? t('keyflip.warn.fkey') : '';
 }
 
+/** The format a regional-format run would use: the chosen one, or this PC's current one. */
+function chosenCulture(tw) {
+  const v = paramValue(tw, tw.params.find((p) => p.key === 'culture'));
+  return v === 'current' ? (state.info && state.info.culture) || '' : v;
+}
+
+/** Hijri and Arabic digits only make sense with an Arabic format. */
+function hiddenParam(tw, spec) {
+  return tw.id === 'region.format' && ['calendar', 'digits'].includes(spec.key) && !/^ar-/i.test(chosenCulture(tw));
+}
+
+function optionText(tw, spec, val, text) {
+  const current = tw.id === 'region.format' && spec.key === 'culture' && val === 'current' && state.info && state.info.culture;
+  return current ? `${text} (${iso(state.info.culture)})` : text;
+}
+
 function renderParam(tw, spec) {
+  if (hiddenParam(tw, spec)) return '';
   const v = paramValue(tw, spec);
   const label = `<span>${esc(spec.label)}</span>`;
   if (spec.kind === 'choice') {
     let opts = spec.options;
     if (spec.key === 'tz') opts = state.tz ? state.tz.list : [[v, v || '…']];
-    const o = opts.map(([val, text]) => `<option value="${esc(val)}" ${val === v ? 'selected' : ''}>${esc(text)}</option>`).join('');
+    const o = opts
+      .map(([val, text]) => `<option value="${esc(val)}" ${val === v ? 'selected' : ''}>${esc(optionText(tw, spec, val, text))}</option>`)
+      .join('');
     return `<label>${label}<select data-t="${esc(tw.id)}" data-k="${esc(spec.key)}">${o}</select></label>`;
   }
   if (spec.kind === 'hotkey') {
@@ -590,6 +609,7 @@ document.addEventListener('change', (e) => {
     renderSection(state.page);
   } else if (el.matches('[data-t][data-k]')) {
     setParam(el.dataset.t, el.dataset.k, el.value.trim());
+    if (el.dataset.t === 'region.format' && el.dataset.k === 'culture') renderSection(state.page);
   } else if (el.id === 'select-all') {
     for (const tw of state.tweaks.filter((x) => x.section === state.page && !unsupported(x))) {
       el.checked ? state.selected.add(tw.id) : state.selected.delete(tw.id);

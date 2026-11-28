@@ -1,9 +1,10 @@
 [
-  { "id": "Google.Chrome", "name": "Google Chrome", "source": "winget" },
-  { "id": "RARLab.WinRAR", "name": "WinRAR", "source": "winget" },
-  { "id": "VideoLAN.VLC", "name": "VLC", "source": "winget" },
-  { "id": "Telegram.TelegramDesktop", "name": "Telegram", "source": "winget" },
-  { "id": "9NKSQGP7F2NH", "name": "WhatsApp", "source": "msstore" },
-  { "id": "RustDesk", "name": "RustDesk", "source": "local", "file": "assets\\installers\\rustdesk.msi" },
-  { "id": "Tailscale.Tailscale", "name": "Tailscale", "source": "winget" }
+  {"id": "Google.Chrome", "name": "Google Chrome", "source": "winget"},
+  {"id": "Mozilla.Firefox", "name": "Mozilla Firefox", "source": "winget"},
+  {"id": "7zip.7zip", "name": "7-Zip", "source": "winget"},
+  {"id": "VideoLAN.VLC", "name": "VLC", "source": "winget"},
+  {"id": "Telegram.TelegramDesktop", "name": "Telegram", "source": "winget"},
+  {"id": "9NKSQGP7F2NH", "name": "WhatsApp", "source": "msstore"},
+  {"id": "Zoom.Zoom", "name": "Zoom", "source": "winget"},
+  {"id": "Notepad++.Notepad++", "name": "Notepad++", "source": "winget"}
 ]

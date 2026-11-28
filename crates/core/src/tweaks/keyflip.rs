@@ -172,13 +172,13 @@ mod tests {
     #[test]
     fn config_json_defaults() {
         let v: serde_json::Value = serde_json::from_str(&config_json("", Lang::En).unwrap()).unwrap();
-        assert_eq!(v["hotkey"], "Ctrl+Alt+Space");
+        assert_eq!(v["hotkey"], "Ctrl+Shift+Space");
         assert_eq!(v["language"], "en");
     }
 
     #[test]
     fn hotkey_param_is_free_form() {
         let info = KeyFlipInstall.info();
-        assert!(matches!(&info.params[0].kind, crate::tweak::ParamKind::Hotkey { default } if default == "Ctrl+Alt+Space"));
+        assert!(matches!(&info.params[0].kind, crate::tweak::ParamKind::Hotkey { default } if default == "Ctrl+Shift+Space"));
     }
 }

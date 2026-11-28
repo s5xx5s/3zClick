@@ -383,8 +383,8 @@ mod tests {
     fn local(file: &str) -> AppTweak {
         AppTweak {
             app: AppEntry {
-                id: "RustDesk".into(),
-                name: "RustDesk".into(),
+                id: "ExampleApp".into(),
+                name: "ExampleApp".into(),
                 source: "local".into(),
                 file: Some(file.into()),
                 args: None,
@@ -399,18 +399,18 @@ mod tests {
         f.run.on("winget list", Output::fail(1, ""));
         let dir = ctx.base_dir.join("assets").join("installers");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("rustdesk.msi"), "x").unwrap();
+        std::fs::write(dir.join("example.msi"), "x").unwrap();
         let mut a = Applied::default();
-        local("assets\\installers\\rustdesk.msi")
+        local("assets\\installers\\example.msi")
             .apply(&ctx, &Params::new(), &mut a)
             .unwrap();
         let line = f.run.lines().into_iter().find(|l| l.starts_with("msiexec")).unwrap();
-        assert!(line.contains("/i") && line.contains("rustdesk.msi") && line.contains("/qn"));
+        assert!(line.contains("/i") && line.contains("example.msi") && line.contains("/qn"));
         assert_eq!(
             a.undo,
             vec![UndoRecord::cmd(
                 "winget",
-                &["uninstall", "--name", "RustDesk", "--silent", "--disable-interactivity"]
+                &["uninstall", "--name", "ExampleApp", "--silent", "--disable-interactivity"]
             )]
         );
     }
@@ -419,10 +419,10 @@ mod tests {
     fn local_missing_file_explains_where_to_put_it() {
         let (ctx, f) = fake();
         f.run.on("winget list", Output::fail(1, ""));
-        let e = local("assets\\installers\\rustdesk.msi")
+        let e = local("assets\\installers\\example.msi")
             .apply(&ctx, &Params::new(), &mut Applied::default())
             .unwrap_err();
-        assert!(e.to_string().contains("assets\\installers\\rustdesk.msi"));
+        assert!(e.to_string().contains("assets\\installers\\example.msi"));
     }
 
     #[test]
@@ -524,7 +524,7 @@ mod tests {
     fn shipped_apps_json_loads() {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
         let list = load_apps(&base, Lang::Ar).unwrap();
-        assert_eq!(list.len(), 7);
+        assert_eq!(list.len(), 8);
         assert!(list.iter().any(|a| a.name == "WhatsApp" && a.source == "msstore"));
     }
 

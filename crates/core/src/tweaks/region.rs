@@ -7,6 +7,31 @@ use crate::undo::{set_if_diff, UndoRecord};
 
 pub const INTL: &str = "Control Panel\\International";
 
+/// Regional formats offered in the UI. "current" keeps this PC's format.
+pub const CULTURES: &[&str] = &[
+    "current", "ar-SA", "ar-AE", "ar-KW", "ar-QA", "ar-BH", "ar-OM", "ar-IQ", "ar-JO", "ar-LB", "ar-SY", "ar-EG", "ar-SD",
+    "ar-LY", "ar-TN", "ar-DZ", "ar-MA", "ar-YE", "en-US", "en-GB", "fr-FR", "de-DE", "tr-TR", "ur-PK", "fa-IR", "id-ID", "ms-MY",
+];
+
+/// A culture name safe to pass to PowerShell, such as "ar-SA" or "zh-Hant-TW".
+fn is_culture_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 20 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// Calendar id for `iCalendarType`, or `None` when Hijri was asked for a non-Arabic format.
+fn calendar_id(calendar: &str, culture: &str) -> Option<&'static str> {
+    match calendar {
+        "hijri" if culture.eq_ignore_ascii_case("ar-SA") => Some("23"), // Umm al-Qura
+        "hijri" if is_arabic(culture) => Some("6"),                     // Hijri
+        "hijri" => None,
+        _ => Some("1"), // Gregorian
+    }
+}
+
+fn is_arabic(culture: &str) -> bool {
+    culture.to_ascii_lowercase().starts_with("ar-")
+}
+
 /// Region tweaks that are plain registry values.
 pub fn reg_tweaks() -> Vec<Box<dyn Tweak>> {
     vec![reg_tweak(
@@ -50,17 +75,30 @@ pub struct RegionFormat;
 impl Tweak for RegionFormat {
     fn info(&self) -> TweakInfo {
         TweakInfo::new("region.format", Section::Region, Needs::Logoff)
-            .param(ParamSpec::choice("calendar", &["hijri", "gregorian"], "hijri"))
+            .param(ParamSpec::choice("culture", CULTURES, "current"))
+            .param(ParamSpec::choice("calendar", &["gregorian", "hijri"], "gregorian"))
             .param(ParamSpec::choice("digits", &["latin", "native"], "latin"))
     }
     fn apply(&self, ctx: &Ctx, p: &Params, out: &mut Applied) -> anyhow::Result<()> {
         let info = self.info();
-        let cal = if param(&info, p, "calendar") == "gregorian" {
-            "1"
-        } else {
-            "23"
+        let culture = match param(&info, p, "culture") {
+            "current" | "" => current_culture(ctx).unwrap_or_default(),
+            listed if CULTURES.contains(&listed) => listed.to_string(),
+            other => anyhow::bail!(ctx.tf("err.invalid_culture", &[("culture", other)])),
         };
-        let digits = if param(&info, p, "digits") == "native" { "2" } else { "1" };
+        if !is_culture_name(&culture) {
+            anyhow::bail!(ctx.tf("err.invalid_culture", &[("culture", &culture)]));
+        }
+        let mut values: Vec<(&str, &str)> = vec![];
+        match calendar_id(param(&info, p, "calendar"), &culture) {
+            Some(id) => values.push(("iCalendarType", id)),
+            None => out.notes.push(ctx.t("note.hijri_needs_arabic")),
+        }
+        match param(&info, p, "digits") {
+            "native" if is_arabic(&culture) => values.push(("NumShape", "2")),
+            "native" => out.notes.push(ctx.t("note.native_digits_need_arabic")),
+            _ => values.push(("NumShape", "1")),
+        }
         let cur = ctx
             .current_user()
             .ok_or_else(|| anyhow::anyhow!(ctx.t("err.current_user_unavailable")))?;
@@ -78,7 +116,7 @@ impl Tweak for RegionFormat {
         }
         let known = |names: &[(String, RegData)], n: &str| names.iter().any(|(x, _)| x.eq_ignore_ascii_case(n));
 
-        ps_ok(ctx, "Set-Culture ar-SA")?;
+        ps_ok(ctx, &format!("Set-Culture {culture}"))?;
         let after = ctx.reg.values(&key)?;
         for (n, _) in &after {
             if !known(&snap, n) {
@@ -89,7 +127,7 @@ impl Tweak for RegionFormat {
                 });
             }
         }
-        for (n, v) in [("iCalendarType", cal), ("NumShape", digits)] {
+        for (n, v) in values {
             if !known(&snap, n) && !known(&after, n) {
                 out.undo.push(UndoRecord::RegValue {
                     loc: loc.clone(),
@@ -162,13 +200,75 @@ mod tests {
     struct SetCultureReg(std::sync::Arc<crate::registry::FakeRegistry>);
     impl crate::runner::Runner for SetCultureReg {
         fn run(&self, _p: &str, args: &[String]) -> anyhow::Result<Output> {
-            if args.last().is_some_and(|s| s.contains("Set-Culture ar-SA")) {
+            let script = args.last().cloned().unwrap_or_default();
+            if let Some((_, culture)) = script.split_once("Set-Culture ") {
+                let culture = culture.trim();
                 let k = KeyPath::hku(CUR, INTL);
-                self.0.set(&k, "LocaleName", &RegData::Sz("ar-SA".into())).unwrap();
-                self.0.set(&k, "sNativeDigits", &RegData::Sz("٠١٢٣٤٥٦٧٨٩".into())).unwrap();
+                self.0.set(&k, "LocaleName", &RegData::Sz(culture.into())).unwrap();
+                self.0.set(&k, "sNativeDigits", &RegData::Sz("0123456789".into())).unwrap();
             }
             Ok(Output::default())
         }
+    }
+
+    fn params(pairs: &[(&str, &str)]) -> Params {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn apply_region(p: &Params) -> (crate::ctx::Ctx, crate::ctx::testutil::Fakes, Applied) {
+        let (mut ctx, f) = fake();
+        seed_cur(&f);
+        ctx.run = std::sync::Arc::new(SetCultureReg(f.reg.clone()));
+        let mut a = Applied::default();
+        RegionFormat.apply(&ctx, p, &mut a).unwrap();
+        (ctx, f, a)
+    }
+
+    fn intl(f: &crate::ctx::testutil::Fakes, name: &str) -> Option<RegData> {
+        f.reg.get(&KeyPath::hku(CUR, INTL), name).unwrap()
+    }
+
+    #[test]
+    fn culture_param_sets_chosen_culture() {
+        let (_c, f, a) = apply_region(&params(&[("culture", "fr-FR")]));
+        assert_eq!(intl(&f, "LocaleName"), Some(RegData::Sz("fr-FR".into())));
+        assert_eq!(intl(&f, "iCalendarType"), Some(RegData::Sz("1".into())));
+        assert!(a.notes.is_empty());
+    }
+
+    #[test]
+    fn current_culture_is_the_default() {
+        let (_c, f, _a) = apply_region(&Params::new());
+        assert_eq!(intl(&f, "LocaleName"), Some(RegData::Sz("en-US".into())));
+        assert_eq!(intl(&f, "NumShape"), Some(RegData::Sz("1".into())));
+    }
+
+    #[test]
+    fn hijri_with_non_arabic_culture_is_ignored() {
+        let p = params(&[("culture", "en-GB"), ("calendar", "hijri"), ("digits", "native")]);
+        let (ctx, f, a) = apply_region(&p);
+        assert_eq!(intl(&f, "iCalendarType"), Some(RegData::Sz("1".into())), "left as it was");
+        assert_eq!(intl(&f, "NumShape"), Some(RegData::Sz("1".into())), "left as it was");
+        assert_eq!(
+            a.notes,
+            vec![ctx.t("note.hijri_needs_arabic"), ctx.t("note.native_digits_need_arabic")]
+        );
+    }
+
+    #[test]
+    fn hijri_for_other_arabic_uses_6() {
+        let (_c, f, _a) = apply_region(&params(&[("culture", "ar-EG"), ("calendar", "hijri")]));
+        assert_eq!(intl(&f, "iCalendarType"), Some(RegData::Sz("6".into())));
+    }
+
+    #[test]
+    fn unlisted_culture_is_refused_before_anything_runs() {
+        let (ctx, f) = fake();
+        seed_cur(&f);
+        let p = params(&[("culture", "en-US; Remove-Item C:\\x")]);
+        let e = RegionFormat.apply(&ctx, &p, &mut Applied::default()).unwrap_err();
+        assert!(e.to_string().starts_with(&ctx.tf("err.invalid_culture", &[("culture", "")])));
+        assert!(f.run.lines().is_empty());
     }
 
     #[test]
@@ -176,7 +276,8 @@ mod tests {
         let (mut ctx, f) = fake();
         seed_cur(&f);
         ctx.run = std::sync::Arc::new(SetCultureReg(f.reg.clone()));
-        RegionFormat.apply(&ctx, &Params::new(), &mut Applied::default()).unwrap();
+        let p = params(&[("culture", "ar-SA"), ("calendar", "hijri")]);
+        RegionFormat.apply(&ctx, &p, &mut Applied::default()).unwrap();
         let k = KeyPath::hku(CUR, INTL);
         assert_eq!(f.reg.get(&k, "iCalendarType").unwrap(), Some(RegData::Sz("23".into())));
         assert_eq!(f.reg.get(&k, "NumShape").unwrap(), Some(RegData::Sz("1".into())));
@@ -188,11 +289,7 @@ mod tests {
         let (mut ctx, f) = fake();
         seed_cur(&f);
         ctx.run = std::sync::Arc::new(SetCultureReg(f.reg.clone()));
-        let p: Params = [
-            ("calendar".to_string(), "gregorian".to_string()),
-            ("digits".to_string(), "native".to_string()),
-        ]
-        .into();
+        let p = params(&[("culture", "ar-SA"), ("calendar", "gregorian"), ("digits", "native")]);
         RegionFormat.apply(&ctx, &p, &mut Applied::default()).unwrap();
         let k = KeyPath::hku(CUR, INTL);
         assert_eq!(f.reg.get(&k, "iCalendarType").unwrap(), Some(RegData::Sz("1".into())));
@@ -204,7 +301,8 @@ mod tests {
         let (mut ctx, f) = fake();
         seed_cur(&f);
         ctx.run = std::sync::Arc::new(SetCultureReg(f.reg.clone()));
-        RegionFormat.apply(&ctx, &Params::new(), &mut Applied::default()).unwrap();
+        let p = params(&[("culture", "ar-SA"), ("calendar", "hijri")]);
+        RegionFormat.apply(&ctx, &p, &mut Applied::default()).unwrap();
         for hive in [format!("3zClick_{OTHER}"), "3zClick_Default".into(), ".DEFAULT".into()] {
             let k = KeyPath::hku(hive, INTL);
             assert_eq!(f.reg.get(&k, "LocaleName").unwrap(), Some(RegData::Sz("ar-SA".into())));
@@ -219,7 +317,9 @@ mod tests {
         ctx.run = std::sync::Arc::new(SetCultureReg(f.reg.clone()));
         let before = f.reg.snapshot();
         let mut a = Applied::default();
-        RegionFormat.apply(&ctx, &Params::new(), &mut a).unwrap();
+        RegionFormat
+            .apply(&ctx, &params(&[("culture", "ar-SA"), ("calendar", "hijri")]), &mut a)
+            .unwrap();
         assert!(replay(&ctx, &a.undo).is_empty());
         assert_eq!(f.reg.snapshot(), before);
     }

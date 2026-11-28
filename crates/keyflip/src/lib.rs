@@ -149,7 +149,7 @@ pub struct Hotkey {
     pub vk: u32,
 }
 
-pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Space";
+pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+Space";
 
 /// (canonical name, virtual-key code). Letters, digits and F-keys are generated in `key_vk`/`key_name`.
 const NAMED_KEYS: &[(&str, u32)] = &[
@@ -792,6 +792,13 @@ mod tests {
         assert!(Lang::ALL.iter().all(|&l| zclick_i18n::lookup(l, w).is_some()));
         let e = Hotkey::parse("Ctrl+Nope").unwrap_err();
         assert_eq!(e.message(Lang::En), "Unknown key: Nope");
+    }
+
+    #[test]
+    fn default_hotkey_is_ctrl_shift_space() {
+        assert_eq!(Config::default().hotkey, "Ctrl+Shift+Space");
+        assert_eq!(Config::default().hotkey(), Hotkey::parse("Ctrl+Shift+Space").unwrap());
+        assert_eq!(Hotkey::parse(DEFAULT_HOTKEY).unwrap().warning(), None);
     }
 
     #[test]
