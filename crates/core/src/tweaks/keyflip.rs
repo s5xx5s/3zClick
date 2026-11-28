@@ -26,6 +26,21 @@ pub fn config_json(hotkey: &str, lang: Option<Lang>) -> Result<String, HotkeyErr
     Ok(cfg.to_string())
 }
 
+fn installed_exe(ctx: &Ctx) -> std::path::PathBuf {
+    ctx.paths
+        .program_files
+        .join("3zClick")
+        .join("KeyFlip")
+        .join("3zClick-KeyFlip.exe")
+}
+
+/// Copied to Program Files and started with Windows.
+fn installed(ctx: &Ctx) -> anyhow::Result<bool> {
+    let exe = installed_exe(ctx);
+    let run = ctx.reg.get(&ctx.key(&RegLoc::machine(RUN_KEY))?, RUN_VALUE)?;
+    Ok(exe.is_file() && run == Some(RegData::Sz(format!("\"{}\"", exe.display()))))
+}
+
 impl Tweak for KeyFlipInstall {
     fn info(&self) -> TweakInfo {
         TweakInfo::new("lang.keyflip", Section::Language, Needs::None)
@@ -49,8 +64,8 @@ impl Tweak for KeyFlipInstall {
         let _ = ctx
             .run
             .run("taskkill", &["/IM".into(), "3zClick-KeyFlip.exe".into(), "/F".into()]);
-        let dir = ctx.paths.program_files.join("3zClick").join("KeyFlip");
-        let dest = dir.join("3zClick-KeyFlip.exe");
+        let dest = installed_exe(ctx);
+        let dir = dest.parent().unwrap().to_path_buf();
         let cfg = ctx.data_dir.join("keyflip.json");
         if ctx.dry_run {
             ctx.log(&format!(
@@ -85,6 +100,32 @@ impl Tweak for KeyFlipInstall {
         // explorer.exe launches it un-elevated in the signed-in user's session.
         let _ = ctx.run.run("explorer.exe", &[dest.display().to_string()]);
         Ok(())
+    }
+
+    fn is_applied(&self, ctx: &Ctx) -> anyhow::Result<Option<bool>> {
+        Ok(Some(installed(ctx)?))
+    }
+
+    /// Installed from this same program file, with the same shortcut and language.
+    fn is_applied_with(&self, ctx: &Ctx, p: &Params) -> anyhow::Result<Option<bool>> {
+        if !installed(ctx)? {
+            return Ok(Some(false));
+        }
+        let same_exe = match (
+            std::fs::read(ctx.base_dir.join("3zClick-KeyFlip.exe")),
+            std::fs::read(installed_exe(ctx)),
+        ) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+        let chosen = crate::settings::load_settings(&ctx.base_dir).language;
+        let wanted = config_json(param(&self.info(), p, "hotkey"), chosen)
+            .ok()
+            .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok());
+        let current = std::fs::read_to_string(ctx.data_dir.join("keyflip.json"))
+            .ok()
+            .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok());
+        Ok(Some(same_exe && wanted.is_some() && wanted == current))
     }
 }
 
@@ -137,6 +178,21 @@ mod tests {
         assert!(!dest.exists());
         assert!(!ctx.data_dir.join("keyflip.json").exists());
         assert_eq!(f.reg.get(&KeyPath::hklm(RUN_KEY), RUN_VALUE).unwrap(), None);
+    }
+
+    #[test]
+    fn keyflip_knows_it_is_installed_and_with_which_shortcut() {
+        let (ctx, _f) = fake();
+        with_exe(&ctx);
+        assert_eq!(KeyFlipInstall.is_applied(&ctx).unwrap(), Some(false));
+        KeyFlipInstall.apply(&ctx, &Params::new(), &mut Applied::default()).unwrap();
+        assert_eq!(KeyFlipInstall.is_applied(&ctx).unwrap(), Some(true));
+        assert_eq!(KeyFlipInstall.is_applied_with(&ctx, &Params::new()).unwrap(), Some(true));
+        let other: Params = [("hotkey".to_string(), "Ctrl+Alt+K".to_string())].into();
+        assert_eq!(KeyFlipInstall.is_applied_with(&ctx, &other).unwrap(), Some(false));
+        // a newer program file next to 3zClick means it should be installed again
+        std::fs::write(ctx.base_dir.join("3zClick-KeyFlip.exe"), "newer exe").unwrap();
+        assert_eq!(KeyFlipInstall.is_applied_with(&ctx, &Params::new()).unwrap(), Some(false));
     }
 
     #[test]

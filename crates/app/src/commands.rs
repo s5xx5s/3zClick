@@ -228,6 +228,18 @@ async fn apply(app: AppHandle, st: S<'_>, selected: Vec<String>, params: BTreeMa
     .await
 }
 
+/// The selected ids that are already applied with these options; a run skips them.
+#[tauri::command]
+async fn check_selection(st: S<'_>, selected: Vec<String>, params: BTreeMap<String, Params>) -> Result<Vec<String>, String> {
+    let inner = st.inner().clone();
+    blocking(move || {
+        let (ctx, _m, _w) = inner.session.ctx(false);
+        let tweaks = inner.tweaks.lock().unwrap();
+        Ok(engine::already_applied(&ctx, &tweaks, &selected, &params))
+    })
+    .await
+}
+
 /// Clears the cancel flag; the UI calls this before starting a run.
 #[tauri::command]
 fn begin_run(st: S<'_>) {
@@ -415,6 +427,7 @@ pub fn run(base: PathBuf, dry: bool) -> anyhow::Result<()> {
             load_profile,
             save_profile,
             create_restore_point,
+            check_selection,
             apply,
             begin_run,
             cancel_run,

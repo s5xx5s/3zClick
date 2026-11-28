@@ -449,34 +449,65 @@ function summarize(report, doneKey) {
   return html;
 }
 
+/** Asks before a run: what will be applied, what is already applied, and whether to make a restore point. */
+function applyConfirm(pending, applied) {
+  const titles = (ids) => ids.map((id) => iso(state.tweaks.find((tw) => tw.id === id).title)).join(t('list.sep'));
+  let body = `<p class="confirm-text">${esc(t('ui.apply.confirm', { count: pending.length }))}</p>`;
+  if (applied.length) body += `<p class="card-desc">${esc(t('ui.apply.already', { names: titles(applied) }))}</p>`;
+  body += `<label class="clear-after spaced"><input type="checkbox" id="make-restore-point" checked> ${esc(t('ui.apply.restore_point'))}</label>`;
+  return new Promise((resolve) => {
+    const answer = (ok) => () => {
+      const restore = $('make-restore-point').checked;
+      closeModal();
+      resolve({ ok, restore });
+    };
+    openModal(t('ui.apply'), body, [
+      { label: t('ui.continue'), cls: 'primary', onClick: answer(true) },
+      { label: t('ui.cancel'), onClick: answer(false) },
+    ]);
+  });
+}
+
 async function applyFlow(selected) {
   selected = selected.filter((id) => {
     const tw = state.tweaks.find((x) => x.id === id);
     return tw && !unsupported(tw);
   });
   if (!selected.length) return toast(t('ui.pick_one'));
-  if (!(await confirmBox(t('ui.apply'), t('ui.apply.confirm', { count: selected.length })))) return;
-  const items = selected.map((id) => state.tweaks.find((tw) => tw.id === id));
+  const params = paramsForRun();
+  const applied = await invoke('check_selection', { selected, params }).catch(() => []);
+  const pending = selected.filter((id) => !applied.includes(id));
+  if (!pending.length) {
+    openModal(t('ui.apply'), `<p class="confirm-text">${esc(t('ui.apply.all_applied'))}</p>`, [
+      { label: t('ui.close'), cls: 'primary', onClick: closeModal },
+    ]);
+    return;
+  }
+  const answer = await applyConfirm(pending, applied);
+  if (!answer.ok) return;
+  const items = pending.map((id) => state.tweaks.find((tw) => tw.id === id));
   cancelRequested = false;
   await invoke('begin_run');
-  openModal(t('ui.running'), `<p><span class="spinner"></span> ${esc(t('ui.restore_point'))}</p>`, [cancelButton()]);
   const stoppedBeforeStart = () => {
     closeModal();
     toast(t('ui.cancelled_before_start'));
   };
-  try {
-    const notes = await invoke('create_restore_point');
-    if (notes.length) toast(notes.join(' — '));
-  } catch (e) {
+  if (answer.restore) {
+    openModal(t('ui.running'), `<p><span class="spinner"></span> ${esc(t('ui.restore_point'))}</p>`, [cancelButton()]);
+    try {
+      const notes = await invoke('create_restore_point');
+      if (notes.length) toast(notes.join(' — '));
+    } catch (e) {
+      if (cancelRequested) return stoppedBeforeStart();
+      const go = await confirmBox(t('ui.restore_failed.title'), t('ui.restore_failed.ask', { error: errText(e) }), t('ui.go_on'), t('ui.stop'));
+      if (!go) return;
+    }
     if (cancelRequested) return stoppedBeforeStart();
-    const go = await confirmBox(t('ui.restore_failed.title'), t('ui.restore_failed.ask', { error: errText(e) }), t('ui.go_on'), t('ui.stop'));
-    if (!go) return;
   }
-  if (cancelRequested) return stoppedBeforeStart();
   openModal(t('ui.running'), progressList(items), [cancelButton()]);
   const unlisten = await listen('progress', (ev) => markItem(ev.payload));
   try {
-    const report = await invoke('apply', { selected, params: paramsForRun() });
+    const report = await invoke('apply', { selected: pending, params });
     report.items.forEach(markItem);
     $('modal-title').textContent = t('ui.done');
     $('progress-summary').innerHTML = summarize(report, 'ui.summary.done');

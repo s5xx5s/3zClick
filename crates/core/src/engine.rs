@@ -77,6 +77,26 @@ pub fn undo_all_with_cancel(
     report
 }
 
+/// The selected ids that are already applied with the given options, so a run would skip them.
+pub fn already_applied(
+    ctx: &Ctx,
+    tweaks: &[Box<dyn Tweak>],
+    selected: &[String],
+    params: &BTreeMap<String, Params>,
+) -> Vec<String> {
+    let empty = Params::new();
+    selected
+        .iter()
+        .filter(|id| {
+            tweaks.iter().find(|t| &t.info().id == *id).is_some_and(|t| {
+                let p = params.get(*id).unwrap_or(&empty);
+                matches!(t.is_applied_with(ctx, p), Ok(Some(true)))
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 pub fn apply_selected(
     ctx: &Ctx,
     tweaks: &[Box<dyn Tweak>],
@@ -125,10 +145,12 @@ fn run(
             report.items.push(item);
             continue;
         }
+        let p = params.get(id).unwrap_or(&empty);
         let mut status = if info.min_build.is_some_and(|b| ctx.os_build < b) {
             Status::Skipped(ctx.t("skip.unsupported"))
+        } else if matches!(t.is_applied_with(ctx, p), Ok(Some(true))) {
+            Status::Skipped(ctx.t("skip.already_applied"))
         } else {
-            let p = params.get(id).unwrap_or(&empty);
             ctx.log(&format!("== apply {id}"));
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.apply(ctx, p, &mut out)));
             match res {
@@ -443,6 +465,19 @@ mod tests {
         let r = undo_all(&ctx, &mut s, &mut |_| {});
         assert_eq!(r.items[0].title, zclick_i18n::t(Lang::En, "tweak.look.dark.title"));
         assert_ne!(r.items[0].title, zclick_i18n::t(Lang::Ar, "tweak.look.dark.title"));
+    }
+
+    #[test]
+    fn already_applied_items_are_skipped_without_changes() {
+        let (ctx, f) = fake();
+        let tw = vec![reg_t("a", Needs::None), reg_t("b", Needs::None)];
+        f.reg.set(&KeyPath::hklm("SOFTWARE\\T"), "a", &RegData::Dword(0)).unwrap();
+        assert_eq!(already_applied(&ctx, &tw, &ids(&["a", "b"]), &BTreeMap::new()), ids(&["a"]));
+        let mut s = store(&ctx);
+        let r = apply_selected(&ctx, &tw, &ids(&["a", "b"]), &BTreeMap::new(), &mut s, &mut |_| {});
+        assert_eq!(r.items[0].status, Status::Skipped(ctx.t("skip.already_applied")));
+        assert_eq!(r.items[1].status, Status::Ok);
+        assert!(s.get("a").is_none(), "nothing recorded for a skipped item");
     }
 
     #[test]

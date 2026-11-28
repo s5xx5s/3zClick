@@ -264,8 +264,14 @@ pub trait Tweak: Send + Sync {
     /// part-way through still leaves everything already changed undoable.
     fn apply(&self, ctx: &Ctx, p: &Params, out: &mut Applied) -> anyhow::Result<()>;
 
+    /// Whether the PC already has this tweak, for the "applied" badge. `None`: can't tell.
     fn is_applied(&self, _ctx: &Ctx) -> anyhow::Result<Option<bool>> {
         Ok(None)
+    }
+
+    /// Whether applying with these options would change nothing; such items are skipped.
+    fn is_applied_with(&self, ctx: &Ctx, _p: &Params) -> anyhow::Result<Option<bool>> {
+        self.is_applied(ctx)
     }
 
     /// The registry values of a pure-registry tweak.
