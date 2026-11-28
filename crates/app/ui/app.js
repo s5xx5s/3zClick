@@ -14,10 +14,13 @@ const state = {
   info: null,
   tz: null,
   warnings: [],
+  search: { query: '', hits: null, busy: false, error: '' },
 };
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+/** Keeps a left-to-right name, such as "Notepad++", whole inside Arabic text. */
+const iso = (s) => '\u2068' + s + '\u2069';
 const errText = (e) => (typeof e === 'string' ? e : (e && e.message) || String(e));
 
 /** Catalog text in the current language; `{name}` placeholders are filled from `args`. */
@@ -177,6 +180,8 @@ function card(tw) {
   if (!tw.reversible) badges.push(`<span class="badge warn">${esc(t('ui.badge.irreversible'))}</span>`);
   if (off) badges.push(`<span class="badge warn">${esc(t('ui.badge.unsupported'))}</span>`);
   const params = tw.params.length ? `<div class="params">${tw.params.map((p) => renderParam(tw, p)).join('')}</div>` : '';
+  const remove =
+    tw.section === 'Apps' ? `<button class="icon-btn" data-remove-app="${esc(appId(tw))}" title="${esc(t('ui.app.remove'))}">×</button>` : '';
   return `<div class="card ${checked ? 'checked' : ''} ${off ? 'disabled' : ''}">
     <input type="checkbox" data-id="${esc(tw.id)}" ${checked ? 'checked' : ''} ${off ? 'disabled' : ''}>
     <div class="card-body">
@@ -184,6 +189,7 @@ function card(tw) {
       <div class="card-desc">${esc(tw.desc)}</div>
       ${params}
     </div>
+    ${remove}
   </div>`;
 }
 
@@ -199,13 +205,92 @@ function renderSection(section) {
       </div><button class="btn small" id="btn-export-wifi">${esc(t('ui.wifi_export.button'))}</button></div>
     </div></div>`;
   }
-  if (section === 'Apps' && !list.length) html += `<div class="empty">${esc(t('ui.apps_empty'))}</div>`;
+  if (section === 'Apps') {
+    html += searchCard();
+    if (!list.length) html += `<div class="empty">${esc(t('ui.apps_empty'))}</div>`;
+  }
   html += list.map(card).join('');
   $('page').innerHTML = html;
+  if (section === 'Apps') renderHits();
   const enabled = list.filter((tw) => !unsupported(tw));
   $('select-all').checked = enabled.length > 0 && enabled.every((tw) => state.selected.has(tw.id));
   const ex = $('btn-export-wifi');
   if (ex) ex.onclick = exportWifi;
+}
+
+// ---------- app search ----------
+const appId = (tw) => tw.id.slice('app.'.length);
+const listed = (id) => state.tweaks.some((tw) => tw.section === 'Apps' && appId(tw).toLowerCase() === id.toLowerCase());
+
+function searchCard() {
+  return `<div class="card search-card"><div class="card-body">
+    <div class="card-title">${esc(t('ui.search.title'))}</div>
+    <div class="card-desc">${esc(t('ui.search.desc'))}</div>
+    <form class="search-row" id="app-search">
+      <input type="search" id="app-query" value="${esc(state.search.query)}" placeholder="${esc(t('ui.search.placeholder'))}">
+      <button class="btn primary small" type="submit">${esc(t('ui.search.button'))}</button>
+    </form>
+    <div id="app-hits"></div>
+  </div></div>`;
+}
+
+function renderHits() {
+  const box = $('app-hits');
+  if (!box) return;
+  const s = state.search;
+  if (s.busy) box.innerHTML = `<div class="card-desc spaced"><span class="spinner"></span> ${esc(t('ui.search.searching'))}</div>`;
+  else if (s.error) box.innerHTML = `<div class="note-red">${esc(s.error)}</div>`;
+  else if (s.hits && !s.hits.length) box.innerHTML = `<div class="card-desc spaced">${esc(t('ui.search.none'))}</div>`;
+  else if (s.hits) {
+    box.innerHTML = `<ul class="hits">${s.hits
+      .map((h, i) => {
+        const action = listed(h.id)
+          ? `<span class="badge ok">${esc(t('ui.search.added'))}</span>`
+          : `<button class="btn small" data-add-app="${i}">${esc(t('ui.search.add'))}</button>`;
+        return `<li><div class="hit-text"><b><bdi>${esc(h.name)}</bdi></b>
+          <span class="hit-meta"><bdi>${esc(h.id)}</bdi> · <bdi>${esc(h.version)}</bdi></span></div>
+          <span class="badge">${esc(h.source)}</span>${action}</li>`;
+      })
+      .join('')}</ul>`;
+  } else box.innerHTML = '';
+}
+
+async function searchApps(query) {
+  state.search = { query, hits: null, busy: true, error: '' };
+  renderHits();
+  try {
+    state.search.hits = await invoke('search_apps', { query });
+  } catch (e) {
+    state.search.error = errText(e);
+  }
+  state.search.busy = false;
+  renderHits();
+}
+
+async function addApp(hit) {
+  try {
+    await invoke('add_app', { hit });
+    await refreshTweaks();
+    toast(t('ui.app.added', { name: iso(hit.name) }));
+  } catch (e) {
+    toast(errText(e));
+    renderHits();
+  }
+}
+
+async function removeApp(id) {
+  const tw = state.tweaks.find((x) => x.section === 'Apps' && appId(x) === id);
+  const name = tw ? tw.title : id;
+  const ok = await confirmBox(t('ui.app.remove'), t('ui.app.remove_confirm', { name }), t('ui.app.remove'), t('ui.cancel'), true);
+  if (!ok) return;
+  try {
+    await invoke('remove_app', { id });
+    if (tw) state.selected.delete(tw.id);
+    await refreshTweaks();
+    toast(t('ui.app.removed', { name }));
+  } catch (e) {
+    toast(errText(e));
+  }
 }
 
 async function renderUndo() {
@@ -260,9 +345,7 @@ function renderWarnings() {
 
 function renderPcName() {
   if (!state.info) return;
-  // The isolate marks keep a left-to-right name in place inside Arabic text.
-  const name = '⁨' + state.info.computer_name + '⁩';
-  $('pc-name').textContent = t('ui.pc_accounts', { name, count: state.info.users.length });
+  $('pc-name').textContent = t('ui.pc_accounts', { name: iso(state.info.computer_name), count: state.info.users.length });
 }
 
 // ---------- actions ----------
@@ -483,6 +566,19 @@ document.addEventListener('click', (e) => {
   if (u) return undoOne(u.dataset.undo, u);
   const f = e.target.closest('[data-fix]');
   if (f) return runFix(f.dataset.fix, f);
+  const add = e.target.closest('[data-add-app]');
+  if (add) {
+    add.disabled = true;
+    return addApp(state.search.hits[Number(add.dataset.addApp)]);
+  }
+  const rm = e.target.closest('[data-remove-app]');
+  if (rm) return removeApp(rm.dataset.removeApp);
+});
+
+document.addEventListener('submit', (e) => {
+  if (e.target.id !== 'app-search') return;
+  e.preventDefault();
+  searchApps($('app-query').value.trim());
 });
 
 document.addEventListener('change', (e) => {

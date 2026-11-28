@@ -1,6 +1,7 @@
 //! Console harness for 3zClick: list tweaks, dry-run, and apply→check→undo round trips.
 //!
 //!   zclick-cli list
+//!   zclick-cli search <words>...
 //!   zclick-cli apply <id>... [--dry-run] [--current-user-only] [--param id.key=value]... [--base DIR]
 //!   zclick-cli roundtrip <id> [--current-user-only] [--param id.key=value]... [--base DIR]
 //!   zclick-cli undo <id> [--base DIR]
@@ -28,7 +29,7 @@ struct Args {
 
 fn parse() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);
-    let cmd = it.next().ok_or("usage: zclick-cli list|apply|roundtrip|undo ...")?;
+    let cmd = it.next().ok_or("usage: zclick-cli list|search|apply|roundtrip|undo ...")?;
     let mut a = Args {
         cmd,
         ids: vec![],
@@ -103,7 +104,7 @@ fn main() {
     for w in warnings {
         eprintln!("warning: {w}");
     }
-    let writes = a.cmd != "list" && !a.dry;
+    let writes = !matches!(a.cmd.as_str(), "list" | "search") && !a.dry;
     let _lock = if writes {
         match zclick_core::sys::instance_lock(zclick_core::sys::STORE_LOCK) {
             Some(l) => Some(l),
@@ -125,6 +126,20 @@ fn main() {
             for t in &all {
                 let i = t.info();
                 println!("{}\t{:?}\t{}", i.id, i.section, i.title.render(a.lang));
+            }
+        }
+        "search" => {
+            let (ctx, _m, _w) = session.ctx(false);
+            match tweaks::apps::search(&ctx, &a.ids.join(" ")) {
+                Ok(hits) => {
+                    for h in hits {
+                        println!("{}	{}	{}	{}", h.source, h.id, h.version, h.name);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{e:#}");
+                    std::process::exit(1);
+                }
             }
         }
         "apply" => {

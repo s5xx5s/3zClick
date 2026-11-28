@@ -2,24 +2,24 @@ use crate::ctx::Ctx;
 use crate::runner::{first_line, ps};
 use crate::tweak::{Applied, Needs, Params, Section, Text, Tweak, TweakInfo};
 use crate::undo::UndoRecord;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use zclick_i18n::{t, tf, Lang};
 
-#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct AppEntry {
     pub id: String,
     pub name: String,
     /// "winget", "msstore", or "local" (an installer file in the tool folder).
     pub source: String,
     /// For "local": path relative to the tool folder.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// For "local" .exe installers: silent-install arguments.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
 }
 
@@ -182,7 +182,9 @@ impl Tweak for AppTweak {
             "local" => "local",
             _ => "winget",
         };
-        let name = self.app.name.as_str();
+        // Isolated so a name like "Notepad++" keeps its own direction inside Arabic text.
+        let name = format!("\u{2068}{}\u{2069}", self.app.name);
+        let name = name.as_str();
         TweakInfo::new(&format!("app.{}", self.app.id), Section::Apps, Needs::None).texts(
             Text::new("app.install.title").with("name", name),
             Text::new(format!("app.install.desc.{source}")).with("name", name),
@@ -223,6 +225,140 @@ pub fn app_tweaks_with(base: &Path, online: OnlineCheck, lang: Lang) -> (Vec<Box
 
 pub fn app_tweaks(base: &Path, lang: Lang) -> (Vec<Box<dyn Tweak>>, Option<String>) {
     app_tweaks_with(base, Arc::new(real_online), lang)
+}
+
+/// One row of `winget search`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AppHit {
+    pub name: String,
+    pub id: String,
+    pub version: String,
+    /// "winget" or "msstore".
+    pub source: String,
+}
+
+/// Reads winget's table. Columns start where the header words start (the header is the line above
+/// the dashed separator), so localized headers work too. The last column is the source.
+pub fn parse_winget_table(out: &str) -> Vec<AppHit> {
+    // Progress spinners are redrawn with `\r`; only what follows the last one is on screen.
+    let lines: Vec<Vec<char>> = out
+        .lines()
+        .map(|l| l.rsplit('\r').next().unwrap_or("").chars().collect())
+        .collect();
+    let Some(sep) = lines.iter().position(|l| l.len() > 10 && l.iter().all(|&c| c == '-')) else {
+        return vec![];
+    };
+    let Some(header) = sep.checked_sub(1).map(|i| &lines[i]) else {
+        return vec![];
+    };
+    let starts: Vec<usize> = (0..header.len())
+        .filter(|&i| !header[i].is_whitespace() && (i == 0 || header[i - 1].is_whitespace()))
+        .collect();
+    if starts.len() < 4 {
+        return vec![];
+    }
+    let cell = |row: &[char], col: usize| -> String {
+        let from = starts[col].min(row.len());
+        let to = starts.get(col + 1).copied().unwrap_or(row.len()).min(row.len());
+        row[from..to].iter().collect::<String>().trim().to_string()
+    };
+    let last = starts.len() - 1;
+    lines[sep + 1..]
+        .iter()
+        .filter_map(|row| {
+            let hit = AppHit {
+                name: cell(row, 0),
+                id: cell(row, 1),
+                version: cell(row, 2),
+                source: cell(row, last),
+            };
+            let usable = !hit.name.is_empty()
+                && !hit.id.is_empty()
+                && !hit.id.ends_with('…')
+                && matches!(hit.source.as_str(), "winget" | "msstore");
+            usable.then_some(hit)
+        })
+        .collect()
+}
+
+/// Searches winget and the Microsoft Store. No match is an empty list, not an error.
+pub fn search_with(ctx: &Ctx, query: &str, online: &OnlineCheck) -> anyhow::Result<Vec<AppHit>> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(vec![]);
+    }
+    if !online() {
+        anyhow::bail!(ctx.t("err.no_internet"));
+    }
+    ensure_winget(ctx)?;
+    let o = winget(
+        ctx,
+        &["search", query, "--accept-source-agreements", "--disable-interactivity"],
+    )?;
+    let hits = parse_winget_table(&o.stdout);
+    if hits.is_empty() && o.code != 0 && o.code != NO_APPLICATIONS_FOUND {
+        let message = first_line(&o.stdout).or(first_line(&o.stderr)).unwrap_or("");
+        anyhow::bail!(ctx.tf("err.search_failed", &[("message", message)]));
+    }
+    Ok(hits)
+}
+
+pub fn search(ctx: &Ctx, query: &str) -> anyhow::Result<Vec<AppHit>> {
+    search_with(ctx, query, &(Arc::new(real_online) as OnlineCheck))
+}
+
+/// winget's exit code when a search finds nothing (APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND).
+const NO_APPLICATIONS_FOUND: i32 = 0x8A15_0014_u32 as i32;
+
+fn apps_path(base: &Path) -> std::path::PathBuf {
+    base.join("config").join("apps.json")
+}
+
+/// The list as it is on disk; a missing file is an empty list, a broken one an error.
+fn read_list(base: &Path) -> anyhow::Result<Vec<AppEntry>> {
+    match std::fs::read_to_string(apps_path(base)) {
+        Ok(text) => Ok(serde_json::from_str(&text)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// One app per line, so the file stays easy to read and edit by hand.
+fn write_list(base: &Path, list: &[AppEntry]) -> anyhow::Result<()> {
+    let path = apps_path(base);
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let rows: Vec<String> = list
+        .iter()
+        .map(|a| serde_json::to_string(a).map(|j| format!("  {j}")))
+        .collect::<Result<_, _>>()?;
+    let text = format!("[\n{}\n]\n", rows.join(",\n"));
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+/// Adds an app to `config/apps.json`. Returns false when its id is already listed.
+pub fn add_app(base: &Path, app: AppEntry) -> anyhow::Result<bool> {
+    let mut list = read_list(base)?;
+    if list.iter().any(|a| a.id.eq_ignore_ascii_case(&app.id)) {
+        return Ok(false);
+    }
+    list.push(app);
+    write_list(base, &list)?;
+    Ok(true)
+}
+
+/// Removes an app from `config/apps.json`. Returns false when it was not listed.
+pub fn remove_app(base: &Path, id: &str) -> anyhow::Result<bool> {
+    let mut list = read_list(base)?;
+    let before = list.len();
+    list.retain(|a| !a.id.eq_ignore_ascii_case(id));
+    if list.len() == before {
+        return Ok(false);
+    }
+    write_list(base, &list)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -390,5 +526,132 @@ mod tests {
         let list = load_apps(&base, Lang::Ar).unwrap();
         assert_eq!(list.len(), 7);
         assert!(list.iter().any(|a| a.name == "WhatsApp" && a.source == "msstore"));
+    }
+
+    const VLC_TABLE: &str = "Name                       Id                         Version    Match        Source\r
+-------------------------------------------------------------------------------------\r
+VLC                        XPDM1ZW6815MQM             Unknown                 msstore\r
+VLC media player           VideoLAN.VLC               3.0.24     Moniker: vlc winget\r
+wcap                       mmozeiko.wcap              2025.11.27 Tag: vlc     winget\r
+";
+
+    fn hit(name: &str, id: &str, version: &str, source: &str) -> AppHit {
+        AppHit {
+            name: name.into(),
+            id: id.into(),
+            version: version.into(),
+            source: source.into(),
+        }
+    }
+
+    #[test]
+    fn parses_english_table() {
+        let spinner = "   - \r   \\ \r";
+        let hits = parse_winget_table(&format!("{spinner}{VLC_TABLE}"));
+        assert_eq!(
+            hits,
+            vec![
+                hit("VLC", "XPDM1ZW6815MQM", "Unknown", "msstore"),
+                hit("VLC media player", "VideoLAN.VLC", "3.0.24", "winget"),
+                hit("wcap", "mmozeiko.wcap", "2025.11.27", "winget"),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_arabic_headers_and_truncation() {
+        let out = "الاسم                    المعرف                       الإصدار  المصدر
+--------------------------------------------------------------------------
+Visual Studio Code Insi… Microsoft.VisualStudioCode.… 1.96.0   winget
+Visual Studio Code       Microsoft.VisualStudioCode   1.95.3   winget
+";
+        assert_eq!(
+            parse_winget_table(out),
+            vec![hit("Visual Studio Code", "Microsoft.VisualStudioCode", "1.95.3", "winget")]
+        );
+        let out = out.replace("Microsoft.VisualStudioCode.…", "Microsoft.VSCode.Insiders   ");
+        assert_eq!(parse_winget_table(&out)[0].name, "Visual Studio Code Insi…");
+    }
+
+    #[test]
+    fn empty_or_no_results_is_empty() {
+        assert!(parse_winget_table("").is_empty());
+        assert!(parse_winget_table("No package found matching input criteria.\r\n").is_empty());
+        let (ctx, f) = fake();
+        f.run.on("winget search", Output::fail(NO_APPLICATIONS_FOUND, ""));
+        assert!(search_with(&ctx, "zzzz", &(Arc::new(|| true) as OnlineCheck))
+            .unwrap()
+            .is_empty());
+        assert!(search_with(&ctx, "  ", &(Arc::new(|| true) as OnlineCheck))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn search_runs_winget_with_the_query_as_one_argument() {
+        let (ctx, f) = fake();
+        f.run.on("winget search", Output::ok(VLC_TABLE));
+        let hits = search_with(&ctx, "vlc player", &(Arc::new(|| true) as OnlineCheck)).unwrap();
+        assert_eq!(hits.len(), 3);
+        let calls = f.run.calls.lock().unwrap();
+        let (_, args) = calls.iter().find(|(p, a)| p == "winget" && a[0] == "search").unwrap();
+        assert_eq!(args[1], "vlc player");
+    }
+
+    #[test]
+    fn search_offline_fails_with_catalog_text() {
+        let (ctx, f) = fake();
+        let e = search_with(&ctx, "vlc", &(Arc::new(|| false) as OnlineCheck)).unwrap_err();
+        assert_eq!(e.to_string(), ctx.t("err.no_internet"));
+        assert!(f.run.lines().is_empty());
+    }
+
+    #[test]
+    fn search_failure_explains_itself() {
+        let (ctx, f) = fake();
+        f.run.on("winget search", Output::fail(5, "source broken"));
+        let e = search_with(&ctx, "vlc", &(Arc::new(|| true) as OnlineCheck)).unwrap_err();
+        assert_eq!(e.to_string(), ctx.tf("err.search_failed", &[("message", "source broken")]));
+    }
+
+    fn entry(id: &str) -> AppEntry {
+        AppEntry {
+            id: id.into(),
+            name: id.into(),
+            source: "winget".into(),
+            file: None,
+            args: None,
+        }
+    }
+
+    #[test]
+    fn add_app_is_idempotent() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(add_app(d.path(), entry("VideoLAN.VLC")).unwrap());
+        assert!(!add_app(d.path(), entry("videolan.vlc")).unwrap());
+        assert_eq!(load_apps(d.path(), Lang::En).unwrap(), vec![entry("VideoLAN.VLC")]);
+        let text = std::fs::read_to_string(apps_path(d.path())).unwrap();
+        assert!(!text.contains("file"), "empty fields are not written: {text}");
+    }
+
+    #[test]
+    fn remove_app_removes_only_that_id() {
+        let d = tempfile::tempdir().unwrap();
+        for id in ["A.One", "B.Two", "C.Three"] {
+            add_app(d.path(), entry(id)).unwrap();
+        }
+        assert!(remove_app(d.path(), "b.two").unwrap());
+        assert!(!remove_app(d.path(), "B.Two").unwrap());
+        let ids: Vec<String> = load_apps(d.path(), Lang::En).unwrap().into_iter().map(|a| a.id).collect();
+        assert_eq!(ids, vec!["A.One", "C.Three"]);
+    }
+
+    #[test]
+    fn broken_list_is_never_overwritten() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("config")).unwrap();
+        std::fs::write(apps_path(d.path()), "[{oops").unwrap();
+        assert!(add_app(d.path(), entry("A.One")).is_err());
+        assert_eq!(std::fs::read_to_string(apps_path(d.path())).unwrap(), "[{oops");
     }
 }

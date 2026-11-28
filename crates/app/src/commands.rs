@@ -11,6 +11,7 @@ use zclick_core::session::Session;
 use zclick_core::settings::{load_settings, save_settings, Settings};
 use zclick_core::store::UndoStore;
 use zclick_core::tweak::{Params, Tweak, TweakView};
+use zclick_core::tweaks::apps::{AppEntry, AppHit};
 use zclick_core::tweaks::{self, fixes::FixView};
 use zclick_i18n::Lang;
 
@@ -309,6 +310,44 @@ async fn run_fix(st: S<'_>, id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn search_apps(st: S<'_>, query: String) -> Result<Vec<AppHit>, String> {
+    let inner = st.inner().clone();
+    blocking(move || {
+        let (ctx, _m, _w) = inner.session.ctx(false);
+        tweaks::apps::search(&ctx, &query).map_err(|e| format!("{e:#}"))
+    })
+    .await
+}
+
+/// Adds a search result to `config/apps.json`; false when it was already listed.
+#[tauri::command]
+fn add_app(st: S<'_>, hit: AppHit) -> Result<bool, String> {
+    if !matches!(hit.source.as_str(), "winget" | "msstore") {
+        return Err(st.t("err.unsupported_source"));
+    }
+    let entry = AppEntry {
+        id: hit.id,
+        name: hit.name,
+        source: hit.source,
+        file: None,
+        args: None,
+    };
+    let added =
+        tweaks::apps::add_app(&st.session.base, entry).map_err(|e| st.tf("err.apps_json_write", &[("error", &e.to_string())]))?;
+    st.reload_tweaks();
+    Ok(added)
+}
+
+/// Removes an app from the list; the app itself stays installed.
+#[tauri::command]
+fn remove_app(st: S<'_>, id: String) -> Result<bool, String> {
+    let removed = tweaks::apps::remove_app(&st.session.base, &id)
+        .map_err(|e| st.tf("err.apps_json_write", &[("error", &e.to_string())]))?;
+    st.reload_tweaks();
+    Ok(removed)
+}
+
+#[tauri::command]
 async fn export_wifi(st: S<'_>) -> Result<usize, String> {
     let inner = st.inner().clone();
     blocking(move || {
@@ -367,6 +406,9 @@ pub fn run(base: PathBuf, dry: bool) -> anyhow::Result<()> {
             undo,
             undo_all,
             run_fix,
+            search_apps,
+            add_app,
+            remove_app,
             export_wifi
         ])
         .run(tauri::generate_context!())?;
