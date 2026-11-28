@@ -116,6 +116,7 @@ const READ_ONLY_PREFIXES: &[&str] = &[
     "tzutil /l",
     "winget --version",
     "winget list",
+    "winget search",
     "winget show",
     "netsh wlan show",
 ];

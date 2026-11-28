@@ -37,7 +37,7 @@ Settings apply to every account on the PC and to accounts created later. Some ne
 restart, and the report says which.
 
 - **Save choices** keeps your selection in `config\profile.json`; **Run my saved settings** applies it on the next PC.
-- To try without changing anything, run `3zClick.exe --dry-run`: what would happen is written to `logs` only.
+- To try without changing the PC, run `3zClick.exe --dry-run`: what would happen is written to `logs` instead.
 
 ## Adding apps
 

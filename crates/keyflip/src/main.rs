@@ -605,7 +605,7 @@ fn on_command(hwnd: HWND, cmd: usize) {
         ID_PAUSE => {
             if let Some(paused) = with_state(|s| {
                 s.cfg.paused = !s.cfg.paused;
-                let _ = s.cfg.save_user(&s.user_cfg);
+                let _ = Config::save_user_field(&s.user_cfg, "paused", s.cfg.paused.into());
                 s.cfg.paused
             }) {
                 update_tip(hwnd, paused);
@@ -617,7 +617,7 @@ fn on_command(hwnd: HWND, cmd: usize) {
             set_lang(chosen);
             if let Some(paused) = with_state(|s| {
                 s.cfg.language = Some(chosen);
-                let _ = s.cfg.save_user(&s.user_cfg);
+                let _ = Config::save_user_field(&s.user_cfg, "language", chosen.code().into());
                 s.cfg.paused
             }) {
                 update_tip(hwnd, paused);
@@ -798,7 +798,7 @@ fn save_hotkey_from(win: HWND) {
         }
         with_state(|s| {
             s.cfg.hotkey = h.to_string();
-            let _ = s.cfg.save_user(&s.user_cfg);
+            let _ = Config::save_user_field(&s.user_cfg, "hotkey", s.cfg.hotkey.clone().into());
         });
         if let Some(w) = h.warning() {
             msg_box(

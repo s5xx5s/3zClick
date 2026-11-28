@@ -96,7 +96,8 @@ function paramsForRun() {
   for (const tw of state.tweaks) {
     if (!tw.params.length) continue;
     out[tw.id] = {};
-    for (const spec of tw.params) out[tw.id][spec.key] = paramValue(tw, spec);
+    // Hidden options are not part of the run.
+    for (const spec of tw.params) if (!hiddenParam(tw, spec)) out[tw.id][spec.key] = paramValue(tw, spec);
   }
   return out;
 }
@@ -275,15 +276,17 @@ function renderHits() {
 }
 
 async function searchApps(query) {
-  state.search = { query, hits: null, busy: true, error: '' };
+  // Each search fills its own object, so a slow earlier search can't replace a newer one.
+  const search = { query, hits: null, busy: true, error: '' };
+  state.search = search;
   renderHits();
   try {
-    state.search.hits = await invoke('search_apps', { query });
+    search.hits = await invoke('search_apps', { query });
   } catch (e) {
-    state.search.error = errText(e);
+    search.error = errText(e);
   }
-  state.search.busy = false;
-  renderHits();
+  search.busy = false;
+  if (state.search === search) renderHits();
 }
 
 async function addApp(hit) {
@@ -385,6 +388,7 @@ async function switchLanguage(lang) {
   }
   translateStatic();
   renderPcName();
+  state.search.error = '';
   await refreshTweaks();
 }
 
@@ -592,6 +596,10 @@ document.addEventListener('click', (e) => {
   }
   const rm = e.target.closest('[data-remove-app]');
   if (rm) return removeApp(rm.dataset.removeApp);
+});
+
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'app-query') state.search.query = e.target.value;
 });
 
 document.addEventListener('submit', (e) => {

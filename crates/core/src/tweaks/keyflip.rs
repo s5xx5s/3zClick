@@ -11,14 +11,19 @@ pub const RUN_VALUE: &str = "3zClickKeyFlip";
 pub struct KeyFlipInstall;
 
 /// The machine config `zclick_keyflip::Config` reads. The shortcut is checked with KeyFlip's own
-/// rules, so both programs accept the same shortcuts.
-pub fn config_json(hotkey: &str, lang: Lang) -> Result<String, HotkeyError> {
+/// rules, so both programs accept the same shortcuts. `lang` is written only when the user chose
+/// one in 3zClick; otherwise KeyFlip follows each account's Windows language.
+pub fn config_json(hotkey: &str, lang: Option<Lang>) -> Result<String, HotkeyError> {
     let hotkey = match hotkey.trim() {
         "" => zclick_keyflip::DEFAULT_HOTKEY,
         other => other,
     };
     let hotkey = zclick_keyflip::Hotkey::parse(hotkey)?.to_string();
-    Ok(serde_json::json!({ "hotkey": hotkey, "paused": false, "language": lang }).to_string())
+    let mut cfg = serde_json::json!({ "hotkey": hotkey, "paused": false });
+    if let Some(lang) = lang {
+        cfg["language"] = serde_json::to_value(lang).unwrap();
+    }
+    Ok(cfg.to_string())
 }
 
 impl Tweak for KeyFlipInstall {
@@ -32,7 +37,8 @@ impl Tweak for KeyFlipInstall {
         if !src.is_file() {
             anyhow::bail!(ctx.t("err.keyflip_missing"));
         }
-        let json = config_json(param(&info, p, "hotkey"), ctx.lang)
+        let chosen = crate::settings::load_settings(&ctx.base_dir).language;
+        let json = config_json(param(&info, p, "hotkey"), chosen)
             .map_err(|e| anyhow::anyhow!(ctx.tf("err.keyflip_hotkey", &[("error", &e.message(ctx.lang))])))?;
         if let Some(w) = zclick_keyflip::Hotkey::parse(param(&info, p, "hotkey"))
             .ok()
@@ -171,9 +177,11 @@ mod tests {
 
     #[test]
     fn config_json_defaults() {
-        let v: serde_json::Value = serde_json::from_str(&config_json("", Lang::En).unwrap()).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&config_json("", Some(Lang::En)).unwrap()).unwrap();
         assert_eq!(v["hotkey"], "Ctrl+Shift+Space");
         assert_eq!(v["language"], "en");
+        let v: serde_json::Value = serde_json::from_str(&config_json("", None).unwrap()).unwrap();
+        assert!(v.get("language").is_none(), "no choice: each account follows Windows");
     }
 
     #[test]

@@ -113,13 +113,17 @@ fn get_ui(st: S<'_>) -> UiInfo {
 
 /// Switches the language now and remembers it in `config/settings.json`.
 #[tauri::command]
-fn set_language(st: S<'_>, lang: Lang) -> Result<UiInfo, String> {
-    st.session.set_lang(lang);
-    st.store.lock().unwrap().set_lang(lang);
-    st.reload_tweaks();
-    save_settings(&st.session.base, &Settings { language: Some(lang) })
-        .map_err(|e| st.tf("err.settings_save", &[("error", &e.to_string())]))?;
-    Ok(UiInfo::of(lang))
+async fn set_language(st: S<'_>, lang: Lang) -> Result<UiInfo, String> {
+    let inner = st.inner().clone();
+    blocking(move || {
+        inner.session.set_lang(lang);
+        inner.store.lock().unwrap().set_lang(lang);
+        inner.reload_tweaks();
+        save_settings(&inner.session.base, &Settings { language: Some(lang) })
+            .map_err(|e| inner.tf("err.settings_save", &[("error", &e.to_string())]))?;
+        Ok(UiInfo::of(lang))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -237,20 +241,24 @@ fn cancel_run(st: S<'_>) {
 }
 
 #[tauri::command]
-fn list_undo(st: S<'_>) -> Vec<UndoEntryView> {
-    let lang = st.lang();
-    let store = st.store.lock().unwrap();
-    store
-        .entries
-        .iter()
-        .rev()
-        .map(|e| UndoEntryView {
-            tweak_id: e.tweak_id.clone(),
-            title: e.title.render(lang),
-            applied_at: e.applied_at.clone(),
-            count: e.records.len(),
-        })
-        .collect()
+async fn list_undo(st: S<'_>) -> Result<Vec<UndoEntryView>, String> {
+    let inner = st.inner().clone();
+    blocking(move || {
+        let lang = inner.lang();
+        let store = inner.store.lock().unwrap();
+        Ok(store
+            .entries
+            .iter()
+            .rev()
+            .map(|e| UndoEntryView {
+                tweak_id: e.tweak_id.clone(),
+                title: e.title.render(lang),
+                applied_at: e.applied_at.clone(),
+                count: e.records.len(),
+            })
+            .collect())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -321,30 +329,38 @@ async fn search_apps(st: S<'_>, query: String) -> Result<Vec<AppHit>, String> {
 
 /// Adds a search result to `config/apps.json`; false when it was already listed.
 #[tauri::command]
-fn add_app(st: S<'_>, hit: AppHit) -> Result<bool, String> {
-    if !matches!(hit.source.as_str(), "winget" | "msstore") {
-        return Err(st.t("err.unsupported_source"));
-    }
-    let entry = AppEntry {
-        id: hit.id,
-        name: hit.name,
-        source: hit.source,
-        file: None,
-        args: None,
-    };
-    let added =
-        tweaks::apps::add_app(&st.session.base, entry).map_err(|e| st.tf("err.apps_json_write", &[("error", &e.to_string())]))?;
-    st.reload_tweaks();
-    Ok(added)
+async fn add_app(st: S<'_>, hit: AppHit) -> Result<bool, String> {
+    let inner = st.inner().clone();
+    blocking(move || {
+        if !matches!(hit.source.as_str(), "winget" | "msstore") {
+            return Err(inner.t("err.unsupported_source"));
+        }
+        let entry = AppEntry {
+            id: hit.id,
+            name: hit.name,
+            source: hit.source,
+            file: None,
+            args: None,
+        };
+        let added = tweaks::apps::add_app(&inner.session.base, entry)
+            .map_err(|e| inner.tf("err.apps_json_write", &[("error", &e.to_string())]))?;
+        inner.reload_tweaks();
+        Ok(added)
+    })
+    .await
 }
 
 /// Removes an app from the list; the app itself stays installed.
 #[tauri::command]
-fn remove_app(st: S<'_>, id: String) -> Result<bool, String> {
-    let removed = tweaks::apps::remove_app(&st.session.base, &id)
-        .map_err(|e| st.tf("err.apps_json_write", &[("error", &e.to_string())]))?;
-    st.reload_tweaks();
-    Ok(removed)
+async fn remove_app(st: S<'_>, id: String) -> Result<bool, String> {
+    let inner = st.inner().clone();
+    blocking(move || {
+        let removed = tweaks::apps::remove_app(&inner.session.base, &id)
+            .map_err(|e| inner.tf("err.apps_json_write", &[("error", &e.to_string())]))?;
+        inner.reload_tweaks();
+        Ok(removed)
+    })
+    .await
 }
 
 #[tauri::command]

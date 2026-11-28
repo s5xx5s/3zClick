@@ -345,31 +345,41 @@ impl Config {
 }
 
 impl Config {
-    /// The user's own file if valid, else the machine file written by 3zClick, else defaults.
-    /// A user file without a language keeps the machine's language.
+    /// Defaults, then the machine file written by 3zClick, then each field the user changed
+    /// from the tray. An unreadable file, or a field of the wrong type, is ignored.
     pub fn load(machine: &Path, user: &Path) -> Config {
-        let read = |p: &Path| {
-            std::fs::read_to_string(p)
-                .ok()
-                .and_then(|t| serde_json::from_str::<Config>(&t).ok())
-        };
-        let machine = read(machine);
-        let fallback_lang = machine.as_ref().and_then(|c| c.language);
-        let mut cfg = read(user).or(machine).unwrap_or_default();
-        cfg.language = cfg.language.or(fallback_lang);
-        cfg
+        let mut merged = serde_json::to_value(Config::default()).unwrap();
+        for path in [machine, user] {
+            let Some(fields) = read_object(path) else { continue };
+            let mut next = merged.clone();
+            next.as_object_mut().unwrap().extend(fields);
+            if serde_json::from_value::<Config>(next.clone()).is_ok() {
+                merged = next;
+            }
+        }
+        serde_json::from_value(merged).unwrap_or_default()
     }
 
     /// The language to show: the saved choice, or the Windows display language.
     pub fn lang(&self) -> Lang {
         self.language.unwrap_or_else(zclick_i18n::system_lang)
     }
-    pub fn save_user(&self, user: &Path) -> anyhow::Result<()> {
+    /// Records one field the user changed, so the rest keeps following the machine file.
+    pub fn save_user_field(user: &Path, key: &str, value: serde_json::Value) -> anyhow::Result<()> {
+        let mut fields = read_object(user).unwrap_or_default();
+        fields.insert(key.into(), value);
         if let Some(d) = user.parent() {
             std::fs::create_dir_all(d)?;
         }
-        std::fs::write(user, serde_json::to_string_pretty(self)?)?;
+        std::fs::write(user, serde_json::to_string_pretty(&fields)?)?;
         Ok(())
+    }
+}
+
+fn read_object(path: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
+    match serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()? {
+        serde_json::Value::Object(m) => Some(m),
+        _ => None,
     }
 }
 
@@ -673,13 +683,7 @@ mod tests {
         std::fs::write(&m, r#"{"hotkey":"Pause","combo":"CtrlShift"}"#).unwrap();
         let c = Config::load(&m, &u);
         assert_eq!((c.hotkey.as_str(), c.paused), ("Pause", false));
-        Config {
-            hotkey: "Ctrl+Shift+Q".into(),
-            paused: true,
-            language: None,
-        }
-        .save_user(&u)
-        .unwrap();
+        Config::save_user_field(&u, "hotkey", "Ctrl+Shift+Q".into()).unwrap();
         assert_eq!(Config::load(&m, &u).hotkey, "Ctrl+Shift+Q");
         std::fs::write(&u, "{bad").unwrap();
         assert_eq!(Config::load(&m, &u).hotkey, "Pause");
@@ -767,13 +771,25 @@ mod tests {
         let c = Config::load(&m, &u);
         assert_eq!((c.hotkey.as_str(), c.language), ("Ctrl+Shift+Q", Some(Lang::En)));
         // the user's own choice wins and survives a save
-        Config {
-            language: Some(Lang::Ar),
-            ..c
-        }
-        .save_user(&u)
-        .unwrap();
+        Config::save_user_field(&u, "language", serde_json::to_value(Lang::Ar).unwrap()).unwrap();
         assert_eq!(Config::load(&m, &u).lang(), Lang::Ar);
+    }
+
+    #[test]
+    fn reinstall_changes_what_the_user_did_not_change() {
+        let d = tempfile::tempdir().unwrap();
+        let m = d.path().join("m.json");
+        let u = d.path().join("u").join("k.json");
+        std::fs::write(&m, r#"{"hotkey":"Ctrl+Shift+Space"}"#).unwrap();
+        Config::save_user_field(&u, "paused", true.into()).unwrap();
+        // 3zClick installs again with another shortcut: it applies, the pause stays
+        std::fs::write(&m, r#"{"hotkey":"Ctrl+Alt+K"}"#).unwrap();
+        let c = Config::load(&m, &u);
+        assert_eq!((c.hotkey.as_str(), c.paused), ("Ctrl+Alt+K", true));
+        // a field of the wrong type is ignored, the rest still loads
+        std::fs::write(&u, r#"{"paused":"yes","language":"en"}"#).unwrap();
+        let c = Config::load(&m, &u);
+        assert_eq!((c.paused, c.language), (false, None));
     }
 
     #[test]

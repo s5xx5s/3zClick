@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "3zClick",
-  "version": "1.0.0",
   "identifier": "io.github.s5xx5s.zclick",
   "build": {
     "frontendDist": "ui"

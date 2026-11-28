@@ -18,13 +18,12 @@ fn is_culture_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 20 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-/// Calendar id for `iCalendarType`, or `None` when Hijri was asked for a non-Arabic format.
-fn calendar_id(calendar: &str, culture: &str) -> Option<&'static str> {
+/// Calendar id for `iCalendarType` in an Arabic format.
+fn calendar_id(calendar: &str, culture: &str) -> &'static str {
     match calendar {
-        "hijri" if culture.eq_ignore_ascii_case("ar-SA") => Some("23"), // Umm al-Qura
-        "hijri" if is_arabic(culture) => Some("6"),                     // Hijri
-        "hijri" => None,
-        _ => Some("1"), // Gregorian
+        "hijri" if culture.eq_ignore_ascii_case("ar-SA") => "23", // Umm al-Qura
+        "hijri" => "6",                                           // Hijri
+        _ => "1",                                                 // Gregorian
     }
 }
 
@@ -89,15 +88,19 @@ impl Tweak for RegionFormat {
         if !is_culture_name(&culture) {
             anyhow::bail!(ctx.tf("err.invalid_culture", &[("culture", &culture)]));
         }
+        // Calendar and digits are choices only for Arabic formats; any other format keeps its own.
+        let (calendar, digits) = (param(&info, p, "calendar"), param(&info, p, "digits"));
         let mut values: Vec<(&str, &str)> = vec![];
-        match calendar_id(param(&info, p, "calendar"), &culture) {
-            Some(id) => values.push(("iCalendarType", id)),
-            None => out.notes.push(ctx.t("note.hijri_needs_arabic")),
-        }
-        match param(&info, p, "digits") {
-            "native" if is_arabic(&culture) => values.push(("NumShape", "2")),
-            "native" => out.notes.push(ctx.t("note.native_digits_need_arabic")),
-            _ => values.push(("NumShape", "1")),
+        if is_arabic(&culture) {
+            values.push(("iCalendarType", calendar_id(calendar, &culture)));
+            values.push(("NumShape", if digits == "native" { "2" } else { "1" }));
+        } else {
+            if calendar == "hijri" {
+                out.notes.push(ctx.t("note.hijri_needs_arabic"));
+            }
+            if digits == "native" {
+                out.notes.push(ctx.t("note.native_digits_need_arabic"));
+            }
         }
         let cur = ctx
             .current_user()
@@ -253,6 +256,30 @@ mod tests {
             a.notes,
             vec![ctx.t("note.hijri_needs_arabic"), ctx.t("note.native_digits_need_arabic")]
         );
+    }
+
+    #[test]
+    fn non_arabic_format_keeps_its_own_calendar_and_digits() {
+        let (_c, f, a) = apply_region(&params(&[
+            ("culture", "fa-IR"),
+            ("calendar", "gregorian"),
+            ("digits", "latin"),
+        ]));
+        // the seeded values stay untouched (the fake Set-Culture does not change them)
+        assert_eq!(intl(&f, "iCalendarType"), Some(RegData::Sz("1".into())));
+        let (_c, f2, _a) = {
+            let (mut ctx, f) = fake();
+            let k = KeyPath::hku(CUR, INTL);
+            f.reg.set(&k, "LocaleName", &RegData::Sz("en-US".into())).unwrap();
+            f.reg.set(&k, "iCalendarType", &RegData::Sz("22".into())).unwrap();
+            ctx.run = std::sync::Arc::new(SetCultureReg(f.reg.clone()));
+            let mut a = Applied::default();
+            RegionFormat.apply(&ctx, &params(&[("culture", "fa-IR")]), &mut a).unwrap();
+            (ctx, f, a)
+        };
+        assert_eq!(intl(&f2, "iCalendarType"), Some(RegData::Sz("22".into())));
+        assert_eq!(intl(&f2, "NumShape"), None);
+        assert!(a.notes.is_empty());
     }
 
     #[test]
