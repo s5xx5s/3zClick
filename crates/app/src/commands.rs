@@ -10,7 +10,7 @@ use zclick_core::profile::{self, Profile};
 use zclick_core::session::Session;
 use zclick_core::settings::{load_settings, save_settings, Settings};
 use zclick_core::store::UndoStore;
-use zclick_core::tweak::{Params, Tweak, TweakView};
+use zclick_core::tweak::{Params, Text, Tweak, TweakView};
 use zclick_core::tweaks::apps::{AppEntry, AppHit};
 use zclick_core::tweaks::{self, fixes::FixView};
 use zclick_i18n::Lang;
@@ -18,8 +18,8 @@ use zclick_i18n::Lang;
 pub struct Inner {
     session: Session,
     store: Mutex<UndoStore>,
-    /// Found once at start (hives left mounted, undo data problems).
-    startup_warnings: Vec<String>,
+    /// Found once at start (hives left mounted, undo data problems), shown in the current language.
+    startup_warnings: Vec<Text>,
     tweaks: Mutex<Vec<Box<dyn Tweak>>>,
     /// Problems with the app list, in the current language.
     tweak_warnings: Mutex<Vec<String>>,
@@ -158,7 +158,7 @@ async fn list_tweaks(st: S<'_>) -> Result<(Vec<TweakView>, Vec<String>), String>
             .iter()
             .map(|t| t.info().view(lang, t.is_applied(&ctx).ok().flatten()))
             .collect();
-        warnings.extend(inner.startup_warnings.iter().cloned());
+        warnings.extend(inner.startup_warnings.iter().map(|w| w.render(lang)));
         warnings.extend(inner.tweak_warnings.lock().unwrap().iter().cloned());
         Ok((views, warnings))
     })

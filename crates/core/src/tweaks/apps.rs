@@ -185,10 +185,12 @@ impl Tweak for AppTweak {
         // Isolated so a name like "Notepad++" keeps its own direction inside Arabic text.
         let name = format!("\u{2068}{}\u{2069}", self.app.name);
         let name = name.as_str();
-        TweakInfo::new(&format!("app.{}", self.app.id), Section::Apps, Needs::None).texts(
-            Text::new("app.install.title").with("name", name),
-            Text::new(format!("app.install.desc.{source}")).with("name", name),
-        )
+        TweakInfo::new(&format!("app.{}", self.app.id), Section::Apps, Needs::None)
+            .texts(
+                Text::new("app.install.title").with("name", name),
+                Text::new(format!("app.install.desc.{source}")).with("name", name),
+            )
+            .subject(self.app.name.as_str())
     }
     fn apply(&self, ctx: &Ctx, _p: &Params, out: &mut Applied) -> anyhow::Result<()> {
         if self.app.source == "local" {
@@ -423,6 +425,13 @@ mod tests {
             .apply(&ctx, &Params::new(), &mut Applied::default())
             .unwrap_err();
         assert!(e.to_string().contains("assets\\installers\\example.msi"));
+    }
+
+    #[test]
+    fn app_tweak_names_its_app() {
+        let info = t(true).info();
+        assert_eq!(info.subject.as_deref(), Some("VLC"));
+        assert_eq!(info.view(Lang::En, None).subject.as_deref(), Some("VLC"));
     }
 
     #[test]

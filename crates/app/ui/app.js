@@ -302,7 +302,7 @@ async function addApp(hit) {
 
 async function removeApp(id) {
   const tw = state.tweaks.find((x) => x.section === 'Apps' && appId(x) === id);
-  const name = tw ? tw.title : id;
+  const name = iso((tw && tw.subject) || id);
   const ok = await confirmBox(t('ui.app.remove'), t('ui.app.remove_confirm', { name }), t('ui.app.remove'), t('ui.cancel'), true);
   if (!ok) return;
   try {

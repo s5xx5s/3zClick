@@ -6,6 +6,7 @@ use crate::registry::{KeyPath, RegData, Registry};
 use crate::runner::{DryRunner, RealRunner, Runner};
 use crate::store::UndoStore;
 use crate::sys::{self, WinHiveLoader, WinNative};
+use crate::tweak::Text;
 use crate::users::{discover_users, expand_env, mount_all, Mounts, PROFILE_LIST};
 use crate::winreg_impl::WinRegistry;
 use std::path::{Path, PathBuf};
@@ -77,7 +78,7 @@ impl Session {
     }
 
     /// Unloads hives an interrupted earlier run left under HKEY_USERS (needs admin). Returns warnings.
-    pub fn sweep_stale_mounts(&self) -> Vec<String> {
+    pub fn sweep_stale_mounts(&self) -> Vec<Text> {
         use crate::users::{stale_mounts, HiveLoader};
         let names: Vec<String> = winreg::RegKey::predef(winreg::enums::HKEY_USERS)
             .enum_keys()
@@ -87,11 +88,7 @@ impl Session {
         for n in stale_mounts(&names) {
             match WinHiveLoader.unload(&n) {
                 Ok(()) => self.log.line(&format!("closed a hive left open by an earlier run: {n}")),
-                Err(e) => warnings.push(zclick_i18n::tf(
-                    self.lang(),
-                    "warn.stale_mount",
-                    &[("name", &n), ("error", &e.to_string())],
-                )),
+                Err(e) => warnings.push(Text::new("warn.stale_mount").with("name", n).with("error", e.to_string())),
             }
         }
         warnings
@@ -107,7 +104,7 @@ impl Session {
     }
 
     /// Dry runs use a separate store so they never mix pretend records into the real undo data.
-    pub fn store(&self) -> (UndoStore, Option<String>) {
+    pub fn store(&self) -> (UndoStore, Option<Text>) {
         if self.dry {
             return UndoStore::load(&self.data_dir.join("undo-dry.json"), None, self.lang());
         }

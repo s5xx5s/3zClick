@@ -120,6 +120,8 @@ pub struct TweakInfo {
     pub reversible: bool,
     pub params: Vec<ParamSpec>,
     pub min_build: Option<u32>,
+    /// What the tweak is about when that is a name, such as the app an install tweak installs.
+    pub subject: Option<String>,
 }
 
 impl TweakInfo {
@@ -134,12 +136,18 @@ impl TweakInfo {
             reversible: true,
             params: vec![],
             min_build: None,
+            subject: None,
         }
     }
 
     pub fn texts(mut self, title: Text, desc: Text) -> Self {
         self.title = title;
         self.desc = desc;
+        self
+    }
+
+    pub fn subject(mut self, name: impl Into<String>) -> Self {
+        self.subject = Some(name.into());
         self
     }
 
@@ -181,6 +189,7 @@ pub struct TweakView {
     pub min_build: Option<u32>,
     pub params: Vec<ParamView>,
     pub applied: Option<bool>,
+    pub subject: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -231,6 +240,7 @@ impl TweakInfo {
             min_build: self.min_build,
             params,
             applied,
+            subject: self.subject.clone(),
         }
     }
 }

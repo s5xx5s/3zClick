@@ -118,7 +118,7 @@ fn main() {
     };
     if writes {
         for w in session.sweep_stale_mounts() {
-            eprintln!("warning: {w}");
+            eprintln!("warning: {}", w.render(a.lang));
         }
     }
     match a.cmd.as_str() {
@@ -147,7 +147,7 @@ fn main() {
             let (mut store, sw) = session.store();
             let mut r = apply_selected(&ctx, &all, &a.ids, &a.params, &mut store, &mut |_| {});
             r.warnings.extend(w);
-            r.warnings.extend(sw);
+            r.warnings.extend(sw.map(|w| w.render(a.lang)));
             r.warnings.extend(mounts.release());
             println!("{}", serde_json::to_string_pretty(&r).unwrap());
             if let Some(p) = &session.log.path {

@@ -3,7 +3,7 @@ use crate::tweak::Text;
 use crate::undo::UndoRecord;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use zclick_i18n::{t, tf, Lang};
+use zclick_i18n::{t, Lang};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct UndoEntry {
@@ -61,7 +61,8 @@ impl UndoStore {
         self.readonly
     }
 
-    pub fn load(path: &Path, mirror: Option<&Path>, lang: Lang) -> (Self, Option<String>) {
+    /// The warning is kept as a key so it can be shown in whatever language is current.
+    pub fn load(path: &Path, mirror: Option<&Path>, lang: Lang) -> (Self, Option<Text>) {
         let mut s = Self::empty(path, mirror, lang);
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
@@ -74,14 +75,14 @@ impl UndoStore {
                 return match recovered {
                     Some(entries) => {
                         s.entries = entries;
-                        (s, Some(t(lang, "warn.store_from_mirror")))
+                        (s, Some(Text::new("warn.store_from_mirror")))
                     }
                     None => (s, None),
                 };
             }
             Err(e) => {
                 s.readonly = true;
-                return (s, Some(tf(lang, "warn.store_unreadable", &[("error", &e.to_string())])));
+                return (s, Some(Text::new("warn.store_unreadable").with("error", e.to_string())));
             }
         };
         let parsed = std::str::from_utf8(&bytes)
@@ -97,9 +98,9 @@ impl UndoStore {
                 let bad = path.with_file_name(format!("undo.json.bad-{stamp}"));
                 if std::fs::rename(path, &bad).is_err() {
                     s.readonly = true;
-                    return (s, Some(t(lang, "warn.store_corrupt_locked")));
+                    return (s, Some(Text::new("warn.store_corrupt_locked")));
                 }
-                (s, Some(t(lang, "warn.store_corrupt")))
+                (s, Some(Text::new("warn.store_corrupt")))
             }
         }
     }
@@ -273,7 +274,9 @@ mod tests {
         s.save().unwrap();
         let (l, w) = UndoStore::load(&p, Some(&m), Lang::Ar);
         assert_eq!(l.entries.len(), 1);
-        assert_eq!(w.unwrap(), t(Lang::Ar, "warn.store_from_mirror"));
+        let w = w.unwrap();
+        assert_eq!(w.render(Lang::Ar), t(Lang::Ar, "warn.store_from_mirror"));
+        assert_eq!(w.render(Lang::En), t(Lang::En, "warn.store_from_mirror"));
     }
 
     #[test]
