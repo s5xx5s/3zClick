@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1 — 2026-11-28
+
+- Warnings found at start (user hives left open, undo data problems) now switch language with the app.
+- Removing an app from the list names the app itself, such as "VLC", instead of its install title.
+- CI and release workflows use actions that run on Node 24.
+
 ## 1.0.0 — 2026-11-28
 
 First public release.
