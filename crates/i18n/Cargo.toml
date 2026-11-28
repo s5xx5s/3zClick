@@ -1,0 +1,17 @@
+﻿[package]
+name = "zclick-i18n"
+description = "Arabic and English text catalogs for 3zClick."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dependencies.windows]
+version = "0.61"
+features = ["Win32_Globalization"]

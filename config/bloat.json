@@ -1,0 +1,16 @@
+[
+  { "name": "Microsoft.BingNews", "store_id": "9WZDNCRFHVFW" },
+  { "name": "Microsoft.BingWeather", "store_id": "9WZDNCRFJ3Q2" },
+  { "name": "Microsoft.MicrosoftSolitaireCollection", "store_id": null },
+  { "name": "Clipchamp.Clipchamp", "store_id": "9P1J8S7CCWWT" },
+  { "name": "Microsoft.GetHelp", "store_id": "9PKDZBMV1H3T" },
+  { "name": "Microsoft.Getstarted", "store_id": null },
+  { "name": "Microsoft.MicrosoftOfficeHub", "store_id": "9WZDNCRD29V9" },
+  { "name": "Microsoft.People", "store_id": null },
+  { "name": "Microsoft.PowerAutomateDesktop", "store_id": "9NFTCH6J7FHV" },
+  { "name": "Microsoft.Todos", "store_id": "9NBLGGH5R558" },
+  { "name": "Microsoft.WindowsFeedbackHub", "store_id": "9NBLGGH4R32N" },
+  { "name": "Microsoft.549981C3F5F10", "store_id": null },
+  { "name": "Microsoft.MixedReality.Portal", "store_id": null },
+  { "name": "Microsoft.SkypeApp", "store_id": null }
+]

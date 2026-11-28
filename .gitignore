@@ -1,0 +1,9 @@
+﻿target/
+dist/
+.superpowers/
+config/profile.json
+config/settings.json
+logs/
+backups/
+installers/
+webview2/

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>تجهيز ويندوز</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="logo">W</div>
+        <div>
+          <div class="brand-title">تجهيز ويندوز</div>
+          <div class="brand-sub" id="pc-name">…</div>
+        </div>
+      </div>
+      <nav id="nav"></nav>
+    </aside>
+
+    <main class="main">
+      <div id="dry-banner" class="banner warn" hidden>وضع التجربة: لن يتغيّر أي شيء في الجهاز، فقط يُكتب ما كان سيحدث في السجل.</div>
+      <div id="warnings"></div>
+      <header class="page-head">
+        <h1 id="page-title">…</h1>
+        <label class="select-all" id="select-all-wrap"><input type="checkbox" id="select-all"> تحديد الكل</label>
+      </header>
+      <section id="page"></section>
+    </main>
+  </div>
+
+  <footer class="bar">
+    <div class="bar-info">
+      <span><span id="sel-count">0</span> مختار</span>
+      <button class="btn small ghost" id="btn-select-all">تحديد الكل</button>
+      <button class="btn small ghost" id="btn-clear-all">إلغاء التحديد</button>
+      <label class="clear-after"><input type="checkbox" id="clear-after"> إلغاء التحديد بعد التنفيذ</label>
+    </div>
+    <div class="bar-actions">
+      <button class="btn ghost" id="btn-save">حفظ الاختيارات</button>
+      <button class="btn ghost" id="btn-load">تحميل المحفوظ</button>
+      <button class="btn ghost" id="btn-run-saved">نفّذ إعداداتي المحفوظة</button>
+      <button class="btn primary" id="btn-apply">تنفيذ</button>
+    </div>
+  </footer>
+
+  <div class="modal" id="modal" hidden>
+    <div class="modal-box">
+      <h2 id="modal-title"></h2>
+      <div id="modal-body"></div>
+      <div class="modal-actions" id="modal-actions"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>

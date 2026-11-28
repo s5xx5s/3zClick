@@ -1,0 +1,9 @@
+[
+  { "id": "Google.Chrome", "name": "Google Chrome", "source": "winget" },
+  { "id": "RARLab.WinRAR", "name": "WinRAR", "source": "winget" },
+  { "id": "VideoLAN.VLC", "name": "VLC", "source": "winget" },
+  { "id": "Telegram.TelegramDesktop", "name": "Telegram", "source": "winget" },
+  { "id": "9NKSQGP7F2NH", "name": "WhatsApp", "source": "msstore" },
+  { "id": "RustDesk", "name": "RustDesk", "source": "local", "file": "assets\\installers\\rustdesk.msi" },
+  { "id": "Tailscale.Tailscale", "name": "Tailscale", "source": "winget" }
+]

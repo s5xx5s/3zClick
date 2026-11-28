@@ -1,0 +1,13 @@
+﻿[package]
+name = "zclick-cli"
+description = "Developer tool: list, dry-run and round-trip 3zClick tweaks from a console."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+zclick-core = { path = "../core" }
+serde_json = "1"
