@@ -2,23 +2,23 @@ use crate::ctx::{Ctx, RegLoc};
 use crate::registry::RegData;
 use crate::tweak::{param, Applied, Needs, ParamSpec, Params, Section, Tweak, TweakInfo};
 use crate::undo::{set_value, UndoRecord};
+use zclick_i18n::Lang;
+use zclick_keyflip::HotkeyError;
 
 pub const RUN_KEY: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
 pub const RUN_VALUE: &str = "3zClickKeyFlip";
 
 pub struct KeyFlipInstall;
 
-/// The JSON `zclick_keyflip::Config` reads (variant names must match that crate).
-/// Errors are Arabic and come from KeyFlip's own rules, so both programs accept the same shortcuts.
-pub fn config_json(hotkey: &str) -> Result<String, String> {
+/// The machine config `zclick_keyflip::Config` reads. The shortcut is checked with KeyFlip's own
+/// rules, so both programs accept the same shortcuts.
+pub fn config_json(hotkey: &str, lang: Lang) -> Result<String, HotkeyError> {
     let hotkey = match hotkey.trim() {
-        "" | "ctrl_alt_space" => zclick_keyflip::DEFAULT_HOTKEY,
-        "ctrl_shift_space" => "Ctrl+Shift+Space",
-        "pause" => "Pause",
+        "" => zclick_keyflip::DEFAULT_HOTKEY,
         other => other,
     };
     let hotkey = zclick_keyflip::Hotkey::parse(hotkey)?.to_string();
-    Ok(serde_json::json!({ "hotkey": hotkey, "paused": false }).to_string())
+    Ok(serde_json::json!({ "hotkey": hotkey, "paused": false, "language": lang }).to_string())
 }
 
 impl Tweak for KeyFlipInstall {
@@ -32,13 +32,13 @@ impl Tweak for KeyFlipInstall {
         if !src.is_file() {
             anyhow::bail!(ctx.t("err.keyflip_missing"));
         }
-        let json = config_json(param(&info, p, "hotkey"))
-            .map_err(|e| anyhow::anyhow!(ctx.tf("err.keyflip_hotkey", &[("error", &e)])))?;
+        let json = config_json(param(&info, p, "hotkey"), ctx.lang)
+            .map_err(|e| anyhow::anyhow!(ctx.tf("err.keyflip_hotkey", &[("error", &e.message(ctx.lang))])))?;
         if let Some(w) = zclick_keyflip::Hotkey::parse(param(&info, p, "hotkey"))
             .ok()
             .and_then(|h| h.warning())
         {
-            out.notes.push(w.to_string());
+            out.notes.push(ctx.t(w));
         }
         let _ = ctx
             .run
@@ -171,8 +171,9 @@ mod tests {
 
     #[test]
     fn config_json_defaults() {
-        let v: serde_json::Value = serde_json::from_str(&config_json("").unwrap()).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&config_json("", Lang::En).unwrap()).unwrap();
         assert_eq!(v["hotkey"], "Ctrl+Alt+Space");
+        assert_eq!(v["language"], "en");
     }
 
     #[test]

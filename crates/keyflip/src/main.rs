@@ -6,7 +6,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -22,6 +22,7 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
+use zclick_i18n::Lang;
 use zclick_keyflip::{convert, detect, typing_units, Config, Dir, Hotkey, TypeUnit, WordBuffer};
 
 const CF_UNICODETEXT: u32 = 13;
@@ -30,6 +31,8 @@ const HOTKEY_ID: i32 = 1;
 const ID_PAUSE: usize = 100;
 const ID_EXIT: usize = 101;
 const ID_CHANGE_HK: usize = 110;
+/// One menu item per entry of `Lang::ALL`, starting here.
+const ID_LANG_BASE: usize = 120;
 const ID_SAVE: usize = 1;
 const ID_CANCEL: usize = 2;
 const ID_HKCTRL: usize = 100;
@@ -41,6 +44,24 @@ const HOTKEYF_ALT: u32 = 0x04;
 const WM_INPUTLANGCHANGEREQUEST: u32 = 0x0050;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
+/// Index into `Lang::ALL`; shared with the worker thread, which also shows messages.
+static LANG: AtomicUsize = AtomicUsize::new(0);
+
+fn lang() -> Lang {
+    Lang::ALL[LANG.load(Ordering::Relaxed) % Lang::ALL.len()]
+}
+
+fn set_lang(l: Lang) {
+    LANG.store(Lang::ALL.iter().position(|&x| x == l).unwrap_or(0), Ordering::Relaxed);
+}
+
+fn tr(key: &str) -> String {
+    zclick_i18n::t(lang(), key)
+}
+
+fn tip_text(paused: bool) -> String {
+    tr(if paused { "keyflip.tip.paused" } else { "keyflip.name" })
+}
 
 const WM_CLEAR_WORD: u32 = WM_APP + 2;
 
@@ -373,7 +394,7 @@ fn copy_selection() -> Option<String> {
     let text = if wait_seq_change(seq, 400) { read_text() } else { None };
     if !put_clips(&saved, 2000) {
         if let Some(h) = owner() {
-            balloon(h, "تعذّر إرجاع محتوى الحافظة السابق. انسخه من جديد إن احتجته.");
+            balloon(h, &tr("keyflip.clipboard_not_restored"));
         }
     }
     free_clips(saved);
@@ -496,14 +517,7 @@ fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
 
 fn add_tray(hwnd: HWND, paused: bool) {
     let mut nid = tray_data(hwnd);
-    copy_into(
-        &mut nid.szTip,
-        if paused {
-            "قلب النص (متوقف)"
-        } else {
-            "قلب النص"
-        },
-    );
+    copy_into(&mut nid.szTip, &tip_text(paused));
     unsafe {
         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
     }
@@ -511,14 +525,7 @@ fn add_tray(hwnd: HWND, paused: bool) {
 
 fn update_tip(hwnd: HWND, paused: bool) {
     let mut nid = tray_data(hwnd);
-    copy_into(
-        &mut nid.szTip,
-        if paused {
-            "قلب النص (متوقف)"
-        } else {
-            "قلب النص"
-        },
-    );
+    copy_into(&mut nid.szTip, &tip_text(paused));
     unsafe {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
@@ -528,7 +535,7 @@ fn balloon(hwnd: HWND, text: &str) {
     let mut nid = tray_data(hwnd);
     nid.uFlags = NIF_INFO;
     nid.dwInfoFlags = NIIF_WARNING;
-    copy_into(&mut nid.szInfoTitle, "قلب النص");
+    copy_into(&mut nid.szInfoTitle, &tr("keyflip.name"));
     copy_into(&mut nid.szInfo, text);
     unsafe {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
@@ -548,25 +555,42 @@ fn show_menu(hwnd: HWND) {
     let Some(cfg) = with_state(|s| s.cfg.clone()) else { return };
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        let pause = wide(if cfg.paused { "تشغيل" } else { "إيقاف مؤقت" });
+        let pause = wide(&tr(if cfg.paused {
+            "keyflip.menu.resume"
+        } else {
+            "keyflip.menu.pause"
+        }));
         let _ = AppendMenuW(menu, MF_STRING, ID_PAUSE, PCWSTR(pause.as_ptr()));
-        let hk = wide(&format!("تغيير اختصار قلب النص ({})…", cfg.hotkey()));
+        let hk = wide(&zclick_i18n::tf(
+            lang(),
+            "keyflip.menu.change_hotkey",
+            &[("hotkey", &cfg.hotkey().to_string())],
+        ));
         let _ = AppendMenuW(menu, MF_STRING, ID_CHANGE_HK, PCWSTR(hk.as_ptr()));
+        let names: Vec<Vec<u16>> = Lang::ALL
+            .iter()
+            .map(|l| wide(&tr(&format!("lang.name.{}", l.code()))))
+            .collect();
+        if let Ok(langs) = CreatePopupMenu() {
+            for (i, (l, name)) in Lang::ALL.iter().zip(&names).enumerate() {
+                let check = if *l == lang() { MF_CHECKED } else { MF_UNCHECKED };
+                let _ = AppendMenuW(langs, MF_STRING | check, ID_LANG_BASE + i, PCWSTR(name.as_ptr()));
+            }
+            let label = wide(&tr("keyflip.menu.language"));
+            let _ = AppendMenuW(menu, MF_POPUP, langs.0 as usize, PCWSTR(label.as_ptr()));
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let exit = wide("خروج");
+        let exit = wide(&tr("keyflip.menu.exit"));
         let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, PCWSTR(exit.as_ptr()));
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LAYOUTRTL,
-            pt.x,
-            pt.y,
-            None,
-            hwnd,
-            None,
-        );
+        let layout = if lang().is_rtl() {
+            TPM_LAYOUTRTL
+        } else {
+            TRACK_POPUP_MENU_FLAGS(0)
+        };
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | layout, pt.x, pt.y, None, hwnd, None);
         let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
         on_command(hwnd, cmd.0 as usize);
@@ -588,6 +612,17 @@ fn on_command(hwnd: HWND, cmd: usize) {
             }
         }
         ID_CHANGE_HK => open_hotkey_window(),
+        id if (ID_LANG_BASE..ID_LANG_BASE + Lang::ALL.len()).contains(&id) => {
+            let chosen = Lang::ALL[id - ID_LANG_BASE];
+            set_lang(chosen);
+            if let Some(paused) = with_state(|s| {
+                s.cfg.language = Some(chosen);
+                let _ = s.cfg.save_user(&s.user_cfg);
+                s.cfg.paused
+            }) {
+                update_tip(hwnd, paused);
+            }
+        }
         _ => {}
     }
 }
@@ -600,13 +635,18 @@ thread_local! {
 
 fn msg_box(owner: HWND, text: &str) {
     let t = wide(text);
-    let c = wide("قلب النص");
+    let c = wide(&tr("keyflip.name"));
+    let layout = if lang().is_rtl() {
+        MB_RTLREADING | MB_RIGHT
+    } else {
+        MESSAGEBOX_STYLE(0)
+    };
     unsafe {
         MessageBoxW(
             Some(owner),
             PCWSTR(t.as_ptr()),
             PCWSTR(c.as_ptr()),
-            MB_OK | MB_ICONWARNING | MB_RTLREADING,
+            MB_OK | MB_ICONWARNING | layout,
         );
     }
 }
@@ -663,7 +703,7 @@ fn open_hotkey_window() {
         let (w, h) = (400, 190);
         let x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
         let y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-        let title = wide("اختصار قلب النص");
+        let title = wide(&tr("keyflip.dialog.title"));
         let Ok(win) = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
             class,
@@ -683,22 +723,9 @@ fn open_hotkey_window() {
         HK_WIN.with(|c| c.set(win.0 as isize));
         const SS_RIGHT: u32 = 0x2;
         const BS_DEFPUSHBUTTON: u32 = 0x1;
-        child(
-            win,
-            w!("STATIC"),
-            "اضغط الاختصار الذي تريده، ثم اضغط «حفظ».",
-            SS_RIGHT,
-            0,
-            (16, 14, 352, 20),
-        );
-        child(
-            win,
-            w!("STATIC"),
-            "(مفتاح Win لا يُلتقط هنا، ويمكن اختياره من برنامج 3zClick)",
-            SS_RIGHT,
-            0,
-            (16, 34, 352, 20),
-        );
+        let align = if lang().is_rtl() { SS_RIGHT } else { 0 };
+        child(win, w!("STATIC"), &tr("keyflip.dialog.prompt"), align, 0, (16, 14, 352, 20));
+        child(win, w!("STATIC"), &tr("keyflip.dialog.win_note"), align, 0, (16, 34, 352, 20));
         let hk = child(
             win,
             w!("msctls_hotkey32"),
@@ -710,12 +737,19 @@ fn open_hotkey_window() {
         child(
             win,
             w!("BUTTON"),
-            "حفظ",
+            &tr("keyflip.dialog.save"),
             BS_DEFPUSHBUTTON | WS_TABSTOP.0,
             ID_SAVE,
             (16, 104, 90, 30),
         );
-        child(win, w!("BUTTON"), "إلغاء", WS_TABSTOP.0, ID_CANCEL, (114, 104, 90, 30));
+        child(
+            win,
+            w!("BUTTON"),
+            &tr("keyflip.dialog.cancel"),
+            WS_TABSTOP.0,
+            ID_CANCEL,
+            (114, 104, 90, 30),
+        );
         if let Some(cur) = with_state(|s| s.cfg.hotkey()) {
             let mut f = 0;
             for (on, bit) in [
@@ -750,24 +784,27 @@ fn save_hotkey_from(win: HWND) {
             vk,
         };
         if vk == 0 {
-            return msg_box(win, "اضغط الاختصار أولاً.");
+            return msg_box(win, &tr("keyflip.dialog.press_first"));
         }
         // Same rules as 3zClick: nothing that would fire during normal typing.
         let h = match Hotkey::parse(&picked.to_string()) {
             Ok(h) => h,
-            Err(e) => return msg_box(win, &e),
+            Err(e) => return msg_box(win, &e.message(lang())),
         };
         let Some(old) = with_state(|s| s.cfg.hotkey()) else { return };
         if !register_hotkey(main, h) {
             register_hotkey(main, old);
-            return msg_box(win, "هذا الاختصار يستخدمه برنامج آخر. اختر اختصاراً غيره.");
+            return msg_box(win, &tr("keyflip.dialog.in_use"));
         }
         with_state(|s| {
             s.cfg.hotkey = h.to_string();
             let _ = s.cfg.save_user(&s.user_cfg);
         });
         if let Some(w) = h.warning() {
-            msg_box(win, &format!("تم الحفظ.\n\n{w}"));
+            msg_box(
+                win,
+                &zclick_i18n::tf(lang(), "keyflip.dialog.saved_with_warning", &[("warning", &tr(w))]),
+            );
         }
         let _ = DestroyWindow(win);
     }
@@ -887,10 +924,16 @@ fn main() {
         let machine_cfg = PathBuf::from(program_data).join("3zClick").join("keyflip.json");
         let user_cfg = PathBuf::from(appdata).join("3zClick").join("keyflip.json");
         let cfg = Config::load(&machine_cfg, &user_cfg);
+        set_lang(cfg.lang());
         if let Ok(dir) = std::env::var("LOCALAPPDATA") {
             let _ = std::fs::remove_file(PathBuf::from(dir).join("3zClick").join("keyflip.log"));
         }
-        dlog(&format!("start: hotkey={} paused={}", cfg.hotkey(), cfg.paused));
+        dlog(&format!(
+            "start: hotkey={} paused={} lang={}",
+            cfg.hotkey(),
+            cfg.paused,
+            lang().code()
+        ));
 
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let class = w!("3zClickKeyFlip");
@@ -931,7 +974,7 @@ fn main() {
         });
         add_tray(hwnd, paused);
         if !register_hotkey(hwnd, hotkey) {
-            balloon(hwnd, "اختصار قلب النص يستخدمه برنامج آخر. اختر غيره من قائمة الأيقونة.");
+            balloon(hwnd, &tr("keyflip.hotkey_in_use"));
         }
         let _kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), Some(hinst.into()), 0);
         let _mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), Some(hinst.into()), 0);

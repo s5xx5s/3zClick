@@ -136,6 +136,19 @@ mod tests {
         assert_eq!(tf(Lang::Ar, "app.install.title", &[("name", "VLC")]), "تثبيت VLC");
     }
 
+    /// UTF-8 read as Windows-1256 and saved again turns Arabic into these sequences.
+    #[test]
+    fn arabic_catalog_is_not_double_encoded() {
+        for (key, value) in catalog(Lang::Ar) {
+            let text = value.as_str().unwrap_or_default();
+            for bad in ["ط§ظ„", "ظ‚ظ„", "ظ…", "ط¨"] {
+                assert!(!text.contains(bad), "double-encoded Arabic in {key}");
+            }
+        }
+        assert_eq!(t(Lang::Ar, "keyflip.name"), "قلب النص");
+        assert_eq!(t(Lang::Ar, "keyflip.menu.exit"), "خروج");
+    }
+
     #[test]
     fn missing_key_returns_key() {
         assert_eq!(t(Lang::Ar, "no.such.key"), "no.such.key");

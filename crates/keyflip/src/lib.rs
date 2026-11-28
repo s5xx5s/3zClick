@@ -1,6 +1,7 @@
 //! Arabic (101) ⇄ US keyboard text conversion by key position, plus KeyFlip's config.
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use zclick_i18n::Lang;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dir {
@@ -228,9 +229,29 @@ fn non_typing(vk: u32) -> bool {
     matches!(vk, 0x70..=0x87 | 0x13 | 0x91 | 0x2D | 0x5D)
 }
 
+/// Why a shortcut was refused: a catalog key and the text it refers to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotkeyError {
+    pub key: &'static str,
+    pub input: String,
+}
+
+impl HotkeyError {
+    fn new(key: &'static str, input: &str) -> Self {
+        HotkeyError {
+            key,
+            input: input.into(),
+        }
+    }
+
+    pub fn message(&self, lang: Lang) -> String {
+        zclick_i18n::tf(lang, self.key, &[("input", &self.input)])
+    }
+}
+
 impl Hotkey {
-    /// Parses and checks that the shortcut can't fire during normal typing. Errors are Arabic.
-    pub fn parse(s: &str) -> Result<Hotkey, String> {
+    /// Parses and checks that the shortcut can't fire during normal typing.
+    pub fn parse(s: &str) -> Result<Hotkey, HotkeyError> {
         let mut h = Hotkey {
             ctrl: false,
             alt: false,
@@ -239,45 +260,42 @@ impl Hotkey {
             vk: 0,
         };
         if s.trim().is_empty() {
-            return Err("اضغط الاختصار الذي تريده".into());
+            return Err(HotkeyError::new("keyflip.err.empty", s));
         }
         for part in s.split('+') {
             let t = part.trim();
             match t.to_lowercase().as_str() {
-                "" => return Err(format!("اختصار غير صالح: {s}")),
+                "" => return Err(HotkeyError::new("keyflip.err.invalid", s)),
                 "ctrl" | "control" => h.ctrl = true,
                 "alt" => h.alt = true,
                 "shift" => h.shift = true,
                 "win" | "windows" | "meta" => h.win = true,
                 _ => {
-                    let vk = key_vk(t).ok_or_else(|| format!("مفتاح غير معروف: {t}"))?;
+                    let vk = key_vk(t).ok_or_else(|| HotkeyError::new("keyflip.err.unknown_key", t))?;
                     if h.vk != 0 {
-                        return Err("اختر مفتاحاً واحداً فقط مع Ctrl أو Alt أو Shift أو Win".into());
+                        return Err(HotkeyError::new("keyflip.err.one_key", s));
                     }
                     h.vk = vk;
                 }
             }
         }
         if h.vk == 0 {
-            return Err("أضف مفتاحاً آخر مع Ctrl أو Alt أو Shift أو Win".into());
+            return Err(HotkeyError::new("keyflip.err.need_key", s));
         }
         if !(h.ctrl || h.alt || h.win) && !non_typing(h.vk) {
-            return Err("هذا الاختصار سيعمل أثناء الكتابة العادية. أضف Ctrl أو Alt أو Win".into());
+            return Err(HotkeyError::new("keyflip.err.types_text", s));
         }
         if h.ctrl && !h.alt && !h.shift && !h.win && (h.vk == 0x43 || h.vk == 0x56) {
-            return Err("Ctrl+C وCtrl+V يستخدمهما البرنامج نفسه لنسخ النص ولصقه".into());
+            return Err(HotkeyError::new("keyflip.err.copy_paste", s));
         }
         Ok(h)
     }
 }
 
-pub const FKEY_WARNING: &str =
-    "تنبيه: بعض الأجهزة والبرامج تستخدم مفاتيح F1 إلى F12 لوظائفها الخاصة، وقد يحذف ذلك النص المحدد قبل أن يصل الاختصار. إن لاحظت ذلك فاختر اختصاراً آخر مثل Ctrl+Shift+Space.";
-
 impl Hotkey {
-    /// A shortcut that is allowed but known to misbehave on some machines.
+    /// Catalog key of a warning for a shortcut that is allowed but misbehaves on some machines.
     pub fn warning(&self) -> Option<&'static str> {
-        (0x70..=0x7B).contains(&self.vk).then_some(FKEY_WARNING)
+        (0x70..=0x7B).contains(&self.vk).then_some("keyflip.warn.fkey")
     }
 }
 
@@ -305,6 +323,8 @@ pub struct Config {
     /// e.g. "Ctrl+Alt+Space"; see `Hotkey::parse`.
     pub hotkey: String,
     pub paused: bool,
+    /// Menu and message language; `None` follows Windows.
+    pub language: Option<Lang>,
 }
 
 impl Default for Config {
@@ -312,6 +332,7 @@ impl Default for Config {
         Config {
             hotkey: DEFAULT_HOTKEY.into(),
             paused: false,
+            language: None,
         }
     }
 }
@@ -324,14 +345,24 @@ impl Config {
 }
 
 impl Config {
-    /// Defaults, overridden by the machine file (written by 3zClick), overridden by the user's own file.
+    /// The user's own file if valid, else the machine file written by 3zClick, else defaults.
+    /// A user file without a language keeps the machine's language.
     pub fn load(machine: &Path, user: &Path) -> Config {
         let read = |p: &Path| {
             std::fs::read_to_string(p)
                 .ok()
                 .and_then(|t| serde_json::from_str::<Config>(&t).ok())
         };
-        read(user).or_else(|| read(machine)).unwrap_or_default()
+        let machine = read(machine);
+        let fallback_lang = machine.as_ref().and_then(|c| c.language);
+        let mut cfg = read(user).or(machine).unwrap_or_default();
+        cfg.language = cfg.language.or(fallback_lang);
+        cfg
+    }
+
+    /// The language to show: the saved choice, or the Windows display language.
+    pub fn lang(&self) -> Lang {
+        self.language.unwrap_or_else(zclick_i18n::system_lang)
     }
     pub fn save_user(&self, user: &Path) -> anyhow::Result<()> {
         if let Some(d) = user.parent() {
@@ -645,6 +676,7 @@ mod tests {
         Config {
             hotkey: "Ctrl+Shift+Q".into(),
             paused: true,
+            language: None,
         }
         .save_user(&u)
         .unwrap();
@@ -707,7 +739,7 @@ mod tests {
     fn rejects_malformed() {
         for bad in ["Ctrl+Alt", "Ctrl+A+B", "Ctrl+Nope", "Ctrl++"] {
             let e = Hotkey::parse(bad).unwrap_err();
-            assert!(!e.is_empty(), "{bad}");
+            assert!(!e.message(Lang::En).is_empty(), "{bad}");
         }
     }
 
@@ -715,11 +747,51 @@ mod tests {
     fn function_keys_get_a_warning_not_a_block() {
         for s in ["Ctrl+F1", "F9", "Ctrl+Shift+F12"] {
             let h = Hotkey::parse(s).unwrap();
-            assert!(h.warning().is_some_and(|w| w.contains("F1")), "{s}");
+            assert_eq!(h.warning(), Some("keyflip.warn.fkey"), "{s}");
         }
         for s in ["Ctrl+Shift+Space", "Ctrl+F13", "Pause", "Alt+Win+K"] {
             assert_eq!(Hotkey::parse(s).unwrap().warning(), None, "{s}");
         }
+    }
+
+    #[test]
+    fn config_language_roundtrip() {
+        let d = tempfile::tempdir().unwrap();
+        let m = d.path().join("m.json");
+        let u = d.path().join("u").join("k.json");
+        std::fs::write(&m, r#"{"hotkey":"Pause","language":"en"}"#).unwrap();
+        assert_eq!(Config::load(&m, &u).language, Some(Lang::En));
+        // a user file without a language keeps the machine's choice
+        std::fs::create_dir_all(u.parent().unwrap()).unwrap();
+        std::fs::write(&u, r#"{"hotkey":"Ctrl+Shift+Q"}"#).unwrap();
+        let c = Config::load(&m, &u);
+        assert_eq!((c.hotkey.as_str(), c.language), ("Ctrl+Shift+Q", Some(Lang::En)));
+        // the user's own choice wins and survives a save
+        Config {
+            language: Some(Lang::Ar),
+            ..c
+        }
+        .save_user(&u)
+        .unwrap();
+        assert_eq!(Config::load(&m, &u).lang(), Lang::Ar);
+    }
+
+    #[test]
+    fn hotkey_errors_are_catalog_keys() {
+        let bad = ["", "Ctrl++", "Ctrl+Nope", "Ctrl+A+B", "Ctrl+Alt", "A", "Ctrl+C"];
+        let mut seen = std::collections::BTreeSet::new();
+        for s in bad {
+            let e = Hotkey::parse(s).unwrap_err();
+            for lang in Lang::ALL {
+                assert!(zclick_i18n::lookup(lang, e.key).is_some(), "{} missing for {s:?}", e.key);
+            }
+            seen.insert(e.key);
+        }
+        assert_eq!(seen.len(), bad.len(), "each case should have its own message");
+        let w = Hotkey::parse("F9").unwrap().warning().unwrap();
+        assert!(Lang::ALL.iter().all(|&l| zclick_i18n::lookup(l, w).is_some()));
+        let e = Hotkey::parse("Ctrl+Nope").unwrap_err();
+        assert_eq!(e.message(Lang::En), "Unknown key: Nope");
     }
 
     #[test]

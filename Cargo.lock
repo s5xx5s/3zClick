@@ -4770,6 +4770,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "windows 0.61.3",
+ "zclick-i18n",
 ]
 
 [[package]]
