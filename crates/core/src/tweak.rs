@@ -169,6 +169,72 @@ impl TweakInfo {
     }
 }
 
+/// A tweak as the UI shows it: every text resolved in one language.
+#[derive(Clone, Debug, Serialize)]
+pub struct TweakView {
+    pub id: String,
+    pub section: Section,
+    pub title: String,
+    pub desc: String,
+    pub needs: Needs,
+    pub reversible: bool,
+    pub min_build: Option<u32>,
+    pub params: Vec<ParamView>,
+    pub applied: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ParamView {
+    pub key: String,
+    pub label: String,
+    /// "choice", "text" or "hotkey".
+    pub kind: &'static str,
+    pub default: String,
+    /// `(value, label)` pairs for a choice.
+    pub options: Vec<(String, String)>,
+}
+
+impl TweakInfo {
+    pub fn view(&self, lang: Lang, applied: Option<bool>) -> TweakView {
+        let params = self
+            .params
+            .iter()
+            .map(|p| {
+                let (kind, default, options) = match &p.kind {
+                    ParamKind::Choice { options, default } => (
+                        "choice",
+                        default.clone(),
+                        options
+                            .iter()
+                            .map(|o| (o.clone(), self.option_label(lang, &p.key, o)))
+                            .collect(),
+                    ),
+                    ParamKind::Text { default } => ("text", default.clone(), vec![]),
+                    ParamKind::Hotkey { default } => ("hotkey", default.clone(), vec![]),
+                };
+                ParamView {
+                    key: p.key.clone(),
+                    label: self.param_label(lang, &p.key),
+                    kind,
+                    default,
+                    options,
+                }
+            })
+            .collect();
+        TweakView {
+            id: self.id.clone(),
+            section: self.section,
+            title: self.title.render(lang),
+            desc: self.desc.render(lang),
+            needs: self.needs,
+            reversible: self.reversible,
+            min_build: self.min_build,
+            params,
+            applied,
+        }
+    }
+}
+
 pub type Params = BTreeMap<String, String>;
 
 /// Value of param `key`, falling back to the spec's default.
@@ -361,6 +427,24 @@ mod tests {
         let text = Text::new("app.install.title").with("name", "VLC");
         assert_eq!(text.render(Lang::En), "Install VLC");
         assert_eq!(text.render(Lang::Ar), "تثبيت VLC");
+    }
+
+    #[test]
+    fn view_resolves_every_text() {
+        let info = TweakInfo::new("perf.dns", Section::Performance, Needs::None).param(ParamSpec::choice(
+            "provider",
+            &["cloudflare", "auto"],
+            "cloudflare",
+        ));
+        let v = info.view(Lang::En, Some(true));
+        assert_eq!(v.title, zclick_i18n::t(Lang::En, "tweak.perf.dns.title"));
+        assert_eq!(v.params[0].label, "Server");
+        assert_eq!(v.params[0].kind, "choice");
+        assert_eq!(
+            v.params[0].options[1],
+            ("auto".to_string(), "Automatic (from the router)".to_string())
+        );
+        assert_eq!(v.applied, Some(true));
     }
 
     #[test]

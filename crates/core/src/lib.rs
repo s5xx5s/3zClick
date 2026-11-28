@@ -9,6 +9,7 @@ pub mod registry;
 pub mod restore;
 pub mod runner;
 pub mod session;
+pub mod settings;
 pub mod store;
 pub mod sys;
 pub mod tweak;

@@ -9,7 +9,7 @@ use crate::sys::{self, WinHiveLoader, WinNative};
 use crate::users::{discover_users, expand_env, mount_all, Mounts, PROFILE_LIST};
 use crate::winreg_impl::WinRegistry;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use zclick_i18n::Lang;
 
 pub struct Session {
@@ -21,7 +21,7 @@ pub struct Session {
     pub sid: String,
     pub os_build: u32,
     pub computer: String,
-    pub lang: Lang,
+    lang: RwLock<Lang>,
 }
 
 fn env_path(var: &str, fallback: &str) -> PathBuf {
@@ -42,6 +42,15 @@ pub fn sys_paths(reg: &dyn Registry) -> SysPaths {
 }
 
 impl Session {
+    /// The language for messages; the app can switch it while running.
+    pub fn lang(&self) -> Lang {
+        *self.lang.read().unwrap()
+    }
+
+    pub fn set_lang(&self, lang: Lang) {
+        *self.lang.write().unwrap() = lang;
+    }
+
     pub fn new(base: &Path, dry: bool, lang: Lang) -> anyhow::Result<Self> {
         let reg = WinRegistry;
         let paths = sys_paths(&reg);
@@ -63,7 +72,7 @@ impl Session {
             paths,
             data_dir,
             computer,
-            lang,
+            lang: RwLock::new(lang),
         })
     }
 
@@ -79,7 +88,7 @@ impl Session {
             match WinHiveLoader.unload(&n) {
                 Ok(()) => self.log.line(&format!("closed a hive left open by an earlier run: {n}")),
                 Err(e) => warnings.push(zclick_i18n::tf(
-                    self.lang,
+                    self.lang(),
                     "warn.stale_mount",
                     &[("name", &n), ("error", &e.to_string())],
                 )),
@@ -90,7 +99,7 @@ impl Session {
 
     /// Account labels without mounting anything.
     pub fn user_labels(&self) -> Vec<String> {
-        discover_users(&WinRegistry, &self.sid, &self.paths.users_root, true, self.lang)
+        discover_users(&WinRegistry, &self.sid, &self.paths.users_root, true, self.lang())
             .0
             .into_iter()
             .map(|e| e.label)
@@ -100,18 +109,18 @@ impl Session {
     /// Dry runs use a separate store so they never mix pretend records into the real undo data.
     pub fn store(&self) -> (UndoStore, Option<String>) {
         if self.dry {
-            return UndoStore::load(&self.data_dir.join("undo-dry.json"), None, self.lang);
+            return UndoStore::load(&self.data_dir.join("undo-dry.json"), None, self.lang());
         }
         let mirror = self.base.join("backups").join(&self.computer).join("undo.json");
-        UndoStore::load(&self.data_dir.join("undo.json"), Some(&mirror), self.lang)
+        UndoStore::load(&self.data_dir.join("undo.json"), Some(&mirror), self.lang())
     }
 
     /// `all_users`: mount every profile (for apply/undo). Otherwise only the current user (for reads).
     /// Keep the returned `Mounts` alive while using the `Ctx`.
     pub fn ctx(&self, all_users: bool) -> (Ctx, Mounts, Vec<String>) {
         let real: Arc<dyn Registry> = Arc::new(WinRegistry);
-        let (entries, mut warnings) = discover_users(&*real, &self.sid, &self.paths.users_root, all_users, self.lang);
-        let (users, mounts, w2) = mount_all(&entries, Arc::new(WinHiveLoader), self.lang);
+        let (entries, mut warnings) = discover_users(&*real, &self.sid, &self.paths.users_root, all_users, self.lang());
+        let (users, mounts, w2) = mount_all(&entries, Arc::new(WinHiveLoader), self.lang());
         warnings.extend(w2);
         for w in &warnings {
             self.log.line(&format!("warning: {w}"));
@@ -123,12 +132,12 @@ impl Session {
                     log: self.log.clone(),
                 }),
                 Arc::new(DryRunner {
-                    inner: Arc::new(RealRunner(self.lang)),
+                    inner: Arc::new(RealRunner(self.lang())),
                     log: self.log.clone(),
                 }),
             )
         } else {
-            (real, Arc::new(RealRunner(self.lang)))
+            (real, Arc::new(RealRunner(self.lang())))
         };
         let ctx = Ctx {
             reg,
@@ -143,7 +152,7 @@ impl Session {
             os_build: self.os_build,
             computer_name: self.computer.clone(),
             dry_run: self.dry,
-            lang: self.lang,
+            lang: self.lang(),
         };
         (ctx, mounts, warnings)
     }

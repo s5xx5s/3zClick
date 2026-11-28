@@ -1,25 +1,52 @@
 use serde::Serialize;
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use zclick_core::engine::{self, ItemResult, RunReport};
 use zclick_core::profile::{self, Profile};
 use zclick_core::session::Session;
+use zclick_core::settings::{load_settings, save_settings, Settings};
 use zclick_core::store::UndoStore;
-use zclick_core::tweak::{Params, Tweak, TweakInfo};
+use zclick_core::tweak::{Params, Tweak, TweakView};
 use zclick_core::tweaks::{self, fixes::FixView};
+use zclick_i18n::Lang;
 
 pub struct Inner {
     session: Session,
     store: Mutex<UndoStore>,
+    /// Found once at start (hives left mounted, undo data problems).
     startup_warnings: Vec<String>,
-    tweaks: Vec<Box<dyn Tweak>>,
+    tweaks: Mutex<Vec<Box<dyn Tweak>>>,
+    /// Problems with the app list, in the current language.
+    tweak_warnings: Mutex<Vec<String>>,
     /// True while apply/undo/fix runs: closing the window then would leave user hives mounted.
     running: AtomicBool,
     /// Set by the "cancel" button; the engine stops before the next item.
     cancel: AtomicBool,
+}
+
+impl Inner {
+    fn lang(&self) -> Lang {
+        self.session.lang()
+    }
+
+    fn t(&self, key: &str) -> String {
+        zclick_i18n::t(self.lang(), key)
+    }
+
+    fn tf(&self, key: &str, args: &[(&str, &str)]) -> String {
+        zclick_i18n::tf(self.lang(), key, args)
+    }
+
+    /// Rebuilds the tweak list, e.g. after the language or the app list changed.
+    fn reload_tweaks(&self) {
+        let (list, warnings) = tweaks::all(&self.session.base, self.lang());
+        *self.tweaks.lock().unwrap() = list;
+        *self.tweak_warnings.lock().unwrap() = warnings;
+    }
 }
 
 struct Running<'a>(&'a AtomicBool);
@@ -38,10 +65,20 @@ impl Drop for Running<'_> {
 type S<'a> = State<'a, Arc<Inner>>;
 
 #[derive(Serialize)]
-pub struct TweakView {
-    #[serde(flatten)]
-    info: TweakInfo,
-    applied: Option<bool>,
+pub struct UiInfo {
+    lang: Lang,
+    rtl: bool,
+    catalog: &'static Map<String, Value>,
+}
+
+impl UiInfo {
+    fn of(lang: Lang) -> Self {
+        UiInfo {
+            lang,
+            rtl: lang.is_rtl(),
+            catalog: zclick_i18n::catalog(lang),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -60,6 +97,8 @@ pub struct SystemInfo {
     dry_run: bool,
     base_dir: String,
     log_path: Option<String>,
+    /// The current user's culture name, such as "ar-SA".
+    culture: Option<String>,
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
@@ -67,10 +106,27 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 }
 
 #[tauri::command]
+fn get_ui(st: S<'_>) -> UiInfo {
+    UiInfo::of(st.lang())
+}
+
+/// Switches the language now and remembers it in `config/settings.json`.
+#[tauri::command]
+fn set_language(st: S<'_>, lang: Lang) -> Result<UiInfo, String> {
+    st.session.set_lang(lang);
+    st.store.lock().unwrap().set_lang(lang);
+    st.reload_tweaks();
+    save_settings(&st.session.base, &Settings { language: Some(lang) })
+        .map_err(|e| st.tf("err.settings_save", &[("error", &e.to_string())]))?;
+    Ok(UiInfo::of(lang))
+}
+
+#[tauri::command]
 async fn system_info(st: S<'_>) -> Result<SystemInfo, String> {
     let inner = st.inner().clone();
     blocking(move || {
         let s = &inner.session;
+        let (ctx, _m, _w) = s.ctx(false);
         Ok(SystemInfo {
             computer_name: s.computer.clone(),
             os_build: s.os_build,
@@ -78,6 +134,7 @@ async fn system_info(st: S<'_>) -> Result<SystemInfo, String> {
             dry_run: s.dry,
             base_dir: s.base.display().to_string(),
             log_path: s.log.path.as_ref().map(|p| p.display().to_string()),
+            culture: tweaks::region::current_culture(&ctx),
         })
     })
     .await
@@ -88,15 +145,16 @@ async fn list_tweaks(st: S<'_>) -> Result<(Vec<TweakView>, Vec<String>), String>
     let inner = st.inner().clone();
     blocking(move || {
         let (ctx, _m, mut warnings) = inner.session.ctx(false);
+        let lang = inner.lang();
         let views = inner
             .tweaks
+            .lock()
+            .unwrap()
             .iter()
-            .map(|t| TweakView {
-                info: t.info(),
-                applied: t.is_applied(&ctx).ok().flatten(),
-            })
+            .map(|t| t.info().view(lang, t.is_applied(&ctx).ok().flatten()))
             .collect();
         warnings.extend(inner.startup_warnings.iter().cloned());
+        warnings.extend(inner.tweak_warnings.lock().unwrap().iter().cloned());
         Ok((views, warnings))
     })
     .await
@@ -104,7 +162,7 @@ async fn list_tweaks(st: S<'_>) -> Result<(Vec<TweakView>, Vec<String>), String>
 
 #[tauri::command]
 fn list_fixes(st: S<'_>) -> Vec<FixView> {
-    let lang = st.session.lang;
+    let lang = st.lang();
     tweaks::fixes::all_fixes().iter().map(|f| f.view(lang)).collect()
 }
 
@@ -120,12 +178,12 @@ async fn list_timezones(st: S<'_>) -> Result<(Vec<(String, String)>, String), St
 
 #[tauri::command]
 fn load_profile(st: S<'_>) -> Result<Profile, String> {
-    profile::load_profile(&st.session.base).map_err(|e| format!("تعذّر قراءة الاختيارات المحفوظة: {e}"))
+    profile::load_profile(&st.session.base).map_err(|e| st.tf("err.profile_read", &[("error", &e.to_string())]))
 }
 
 #[tauri::command]
 fn save_profile(st: S<'_>, profile: Profile) -> Result<(), String> {
-    profile::save_profile(&st.session.base, &profile).map_err(|e| format!("تعذّر حفظ الاختيارات: {e}"))
+    profile::save_profile(&st.session.base, &profile).map_err(|e| st.tf("err.profile_save", &[("error", &e.to_string())]))
 }
 
 #[tauri::command]
@@ -145,10 +203,11 @@ async fn apply(app: AppHandle, st: S<'_>, selected: Vec<String>, params: BTreeMa
     blocking(move || {
         let _running = Running::start(&inner.running);
         let (ctx, mounts, warnings) = inner.session.ctx(true);
+        let tweaks = inner.tweaks.lock().unwrap();
         let mut store = inner.store.lock().unwrap();
         let mut report = engine::apply_selected_with_cancel(
             &ctx,
-            &inner.tweaks,
+            &tweaks,
             &selected,
             &params,
             &mut store,
@@ -178,6 +237,7 @@ fn cancel_run(st: S<'_>) {
 
 #[tauri::command]
 fn list_undo(st: S<'_>) -> Vec<UndoEntryView> {
+    let lang = st.lang();
     let store = st.store.lock().unwrap();
     store
         .entries
@@ -185,7 +245,7 @@ fn list_undo(st: S<'_>) -> Vec<UndoEntryView> {
         .rev()
         .map(|e| UndoEntryView {
             tweak_id: e.tweak_id.clone(),
-            title: e.title.render(st.session.lang),
+            title: e.title.render(lang),
             applied_at: e.applied_at.clone(),
             count: e.records.len(),
         })
@@ -241,8 +301,8 @@ async fn run_fix(st: S<'_>, id: String) -> Result<String, String> {
         let fix = tweaks::fixes::all_fixes()
             .into_iter()
             .find(|f| f.id == id)
-            .ok_or("إصلاح غير معروف")?;
-        ctx.log(&format!("== إصلاح {id}"));
+            .ok_or_else(|| inner.t("err.unknown_fix"))?;
+        ctx.log(&format!("== fix {id}"));
         (fix.run)(&ctx).map_err(|e| format!("{e:#}"))
     })
     .await
@@ -258,19 +318,24 @@ async fn export_wifi(st: S<'_>) -> Result<usize, String> {
     .await
 }
 
+/// The language saved next to the tool, or the Windows display language.
+pub fn startup_lang(base: &Path) -> Lang {
+    load_settings(base).lang()
+}
+
 pub fn run(base: PathBuf, dry: bool) -> anyhow::Result<()> {
-    let lang = zclick_i18n::system_lang();
+    let lang = startup_lang(&base);
     let session = Session::new(&base, dry, lang)?;
     let mut startup_warnings = if dry { vec![] } else { session.sweep_stale_mounts() };
     let (store, store_warning) = session.store();
-    let (tweaks, tweak_warnings) = tweaks::all(&base, lang);
-    startup_warnings.extend(tweak_warnings);
     startup_warnings.extend(store_warning);
+    let (tweaks, tweak_warnings) = tweaks::all(&base, lang);
     let inner = Arc::new(Inner {
         session,
         store: Mutex::new(store),
         startup_warnings,
-        tweaks,
+        tweaks: Mutex::new(tweaks),
+        tweak_warnings: Mutex::new(tweak_warnings),
         running: AtomicBool::new(false),
         cancel: AtomicBool::new(false),
     });
@@ -286,6 +351,8 @@ pub fn run(base: PathBuf, dry: bool) -> anyhow::Result<()> {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            get_ui,
+            set_language,
             system_info,
             list_tweaks,
             list_fixes,

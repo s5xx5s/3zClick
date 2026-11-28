@@ -2,22 +2,11 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
-const SECTIONS = [
-  ['Language', 'اللغة والكيبورد'],
-  ['Appearance', 'المظهر'],
-  ['Apps', 'البرامج'],
-  ['Privacy', 'التنظيف والخصوصية'],
-  ['Performance', 'الأداء والشبكة'],
-  ['Typing', 'راحة الكتابة'],
-  ['Region', 'المنطقة والوقت'],
-  ['Carry', 'من الفلاش'],
-  ['Updates', 'التحديثات'],
-];
-const EXTRA = [['undo', 'التراجع'], ['fixes', 'الإصلاحات']];
-const NEEDS = { Logoff: 'يحتاج تسجيل خروج', Reboot: 'يحتاج إعادة تشغيل' };
-const NEEDS_SUMMARY = { Logoff: 'سجّل الخروج ثم الدخول ليكتمل التطبيق.', Reboot: 'أعد تشغيل الجهاز ليكتمل التطبيق.' };
+const SECTIONS = ['Language', 'Appearance', 'Apps', 'Privacy', 'Performance', 'Typing', 'Region', 'Carry', 'Updates'];
+const EXTRA = ['undo', 'fixes'];
 
 const state = {
+  ui: { lang: 'ar', rtl: true, catalog: {} },
   tweaks: [],
   selected: new Set(),
   params: {},
@@ -31,328 +20,33 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const errText = (e) => (typeof e === 'string' ? e : (e && e.message) || String(e));
 
+/** Catalog text in the current language; `{name}` placeholders are filled from `args`. */
+function t(key, args = {}) {
+  const text = state.ui.catalog[key] ?? key;
+  return text.replace(/\{(\w+)\}/g, (m, name) => (name in args ? String(args[name]) : m));
+}
+
+/** Fills every element marked with `data-i18n` (text) or `data-i18n-title` (tooltip). */
+function translateStatic() {
+  const root = document.documentElement;
+  root.lang = state.ui.lang;
+  root.dir = state.ui.rtl ? 'rtl' : 'ltr';
+  for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = t(el.dataset.i18n);
+  for (const el of document.querySelectorAll('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle);
+  const other = state.ui.lang === 'ar' ? 'en' : 'ar';
+  $('btn-lang').textContent = t('lang.name.' + other);
+  $('btn-lang').dataset.lang = other;
+}
+
 function toast(msg) {
-  const t = $('toast');
-  t.textContent = msg;
-  t.hidden = false;
+  const el = $('toast');
+  el.textContent = msg;
+  el.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (t.hidden = true), 3200);
+  toast.timer = setTimeout(() => (el.hidden = true), 3200);
 }
 
 // ---------- modal ----------
-function openModal(title, bodyHtml, actions) {
-  $('modal-title').textContent = title;
-  $('modal-body').innerHTML = bodyHtml;
-  const box = $('modal-actions');
-  box.innerHTML = '';
-  for (const a of actions) {
-    const b = document.createElement('button');
-    b.className = 'btn ' + (a.cls || '');
-    b.textContent = a.label;
-    b.onclick = a.onClick;
-    box.appendChild(b);
-  }
-  $('modal').hidden = false;
-}
-const closeModal = () => ($('modal').hidden = true);
-
-function confirmBox(title, text, ok = 'متابعة', cancel = 'إلغاء', danger = false) {
-  return new Promise((resolve) => {
-    openModal(title, `<p style="white-space:pre-line;line-height:1.7">${esc(text)}</p>`, [
-      { label: ok, cls: danger ? 'danger' : 'primary', onClick: () => { closeModal(); resolve(true); } },
-      { label: cancel, onClick: () => { closeModal(); resolve(false); } },
-    ]);
-  });
-}
-
-// ---------- params ----------
-function paramValue(t, spec) {
-  const p = state.params[t.id] || {};
-  if (p[spec.key] !== undefined) return p[spec.key];
-  if (spec.key === 'tz' && state.tz) return state.tz.current;
-  const k = spec.kind.Choice || spec.kind.Text || spec.kind.Hotkey;
-  return k.default;
-}
-
-// ---------- shortcut capture ----------
-const CODE_KEYS = {
-  Space: 'Space', Pause: 'Pause', Insert: 'Insert', Delete: 'Delete', Home: 'Home', End: 'End', PageUp: 'PageUp',
-  PageDown: 'PageDown', ArrowLeft: 'Left', ArrowUp: 'Up', ArrowRight: 'Right', ArrowDown: 'Down', Tab: 'Tab', Enter: 'Enter',
-  Escape: 'Esc', Backspace: 'Backspace', ScrollLock: 'ScrollLock', ContextMenu: 'Apps', Backquote: '`', Minus: '-', Equal: '=',
-  BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/',
-};
-function keyFromCode(code) {
-  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
-  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
-  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
-  return CODE_KEYS[code] || null;
-}
-// Same rules as KeyFlip (the program checks again before saving).
-function hotkeyProblem(combo) {
-  const parts = combo.split('+');
-  const key = parts[parts.length - 1];
-  const strong = parts.some((p) => p === 'Ctrl' || p === 'Alt' || p === 'Win');
-  const nonTyping = /^F\d+$/.test(key) || ['Pause', 'ScrollLock', 'Insert', 'Apps'].includes(key);
-  if (!strong && !nonTyping) return 'هذا الاختصار سيعمل أثناء الكتابة العادية. أضف Ctrl أو Alt أو Win';
-  if (combo === 'Ctrl+C' || combo === 'Ctrl+V') return 'Ctrl+C وCtrl+V يستخدمهما البرنامج نفسه';
-  return '';
-}
-// Allowed, but known to misbehave on some machines (same text as KeyFlip).
-function hotkeyWarning(combo) {
-  const key = combo.split('+').pop();
-  return /^F([1-9]|1[0-2])$/.test(key)
-    ? 'تنبيه: بعض الأجهزة والبرامج تستخدم مفاتيح F1 إلى F12 لوظائفها الخاصة، وقد يحذف ذلك النص المحدد قبل أن يصل الاختصار. إن لاحظت ذلك فاختر اختصاراً آخر مثل Ctrl+Shift+Space.'
-    : '';
-}
-function setParam(id, key, value) {
-  (state.params[id] ||= {})[key] = value;
-}
-function paramsForRun() {
-  const out = {};
-  for (const t of state.tweaks) {
-    if (!t.params.length) continue;
-    out[t.id] = {};
-    for (const spec of t.params) out[t.id][spec.key] = paramValue(t, spec);
-  }
-  return out;
-}
-
-function renderParam(t, spec) {
-  const v = paramValue(t, spec);
-  if (spec.kind.Choice) {
-    let opts = spec.kind.Choice.options;
-    if (spec.key === 'tz') opts = state.tz ? state.tz.list : [[v, v || '…']];
-    const o = opts.map(([val, label]) => `<option value="${esc(val)}" ${val === v ? 'selected' : ''}>${esc(label)}</option>`).join('');
-    return `<label>${esc(spec.label_ar)}<select data-t="${esc(t.id)}" data-k="${esc(spec.key)}">${o}</select></label>`;
-  }
-  if (spec.kind.Hotkey) {
-    const err = hotkeyProblem(v);
-    return `<label>${esc(spec.label_ar)}<input type="text" dir="ltr" class="hotkey" readonly data-hk-t="${esc(t.id)}" data-hk-k="${esc(spec.key)}" value="${esc(v)}" title="انقر هنا ثم اضغط الاختصار"></label>
-      <div class="note-red" data-hk-err="${esc(t.id)}">${esc(err)}</div>
-      <div class="note-warn" data-hk-warn="${esc(t.id)}">${esc(err ? '' : hotkeyWarning(v))}</div>`;
-  }
-  const ph = t.id === 'carry.rename' && state.info ? state.info.computer_name : '';
-  return `<label>${esc(spec.label_ar)}<input type="text" dir="ltr" data-t="${esc(t.id)}" data-k="${esc(spec.key)}" value="${esc(v)}" placeholder="${esc(ph)}"></label>`;
-}
-
-// ---------- rendering ----------
-function unsupported(t) {
-  return t.min_build && state.info && state.info.os_build && state.info.os_build < t.min_build;
-}
-
-function renderNav() {
-  const counts = {};
-  for (const t of state.tweaks) if (state.selected.has(t.id)) counts[t.section] = (counts[t.section] || 0) + 1;
-  const link = ([id, label]) => {
-    const c = counts[id] || 0;
-    const cnt = SECTIONS.some((s) => s[0] === id) ? `<span class="count ${c ? 'on' : ''}">${c || ''}</span>` : '';
-    return `<a data-page="${id}" class="${state.page === id ? 'active' : ''}"><span>${label}</span>${cnt}</a>`;
-  };
-  $('nav').innerHTML = SECTIONS.map(link).join('') + '<div class="sep"></div>' + EXTRA.map(link).join('');
-  $('sel-count').textContent = state.selected.size;
-}
-
-function card(t) {
-  const off = unsupported(t);
-  const checked = state.selected.has(t.id) && !off;
-  const badges = [];
-  if (t.applied === true) badges.push('<span class="badge ok">مطبّق ✓</span>');
-  if (NEEDS[t.needs]) badges.push(`<span class="badge">${NEEDS[t.needs]}</span>`);
-  if (!t.reversible) badges.push('<span class="badge warn">لا يمكن التراجع</span>');
-  if (off) badges.push('<span class="badge warn">غير مدعوم على هذا الإصدار</span>');
-  const params = t.params.length ? `<div class="params">${t.params.map((p) => renderParam(t, p)).join('')}</div>` : '';
-  return `<div class="card ${checked ? 'checked' : ''} ${off ? 'disabled' : ''}">
-    <input type="checkbox" data-id="${esc(t.id)}" ${checked ? 'checked' : ''} ${off ? 'disabled' : ''}>
-    <div class="card-body">
-      <div class="card-title">${esc(t.title_ar)} ${badges.join('')}</div>
-      <div class="card-desc">${esc(t.desc_ar)}</div>
-      ${params}
-    </div>
-  </div>`;
-}
-
-function renderSection(section) {
-  const list = state.tweaks.filter((t) => t.section === section);
-  let html = '';
-  if (section === 'Carry') {
-    html += `<div class="card"><div class="card-body">
-      <div class="row"><div>
-        <div class="card-title">تصدير شبكات Wi-Fi من هذا الجهاز إلى الفلاش</div>
-        <div class="card-desc">يحفظ الشبكات المحفوظة هنا في مجلد assets\\wifi لتضيفها لاحقاً على أجهزتك الأخرى.</div>
-        <div class="note-red">تنبيه: كلمات مرور الشبكات تُحفظ في الفلاش بنص واضح.</div>
-      </div><button class="btn small" id="btn-export-wifi">تصدير</button></div>
-    </div></div>`;
-  }
-  if (section === 'Apps' && !list.length) html += '<div class="empty">لا توجد برامج. تأكد من وجود ملف config\\apps.json بجانب البرنامج.</div>';
-  html += list.map(card).join('');
-  $('page').innerHTML = html;
-  const enabled = list.filter((t) => !unsupported(t));
-  $('select-all').checked = enabled.length > 0 && enabled.every((t) => state.selected.has(t.id));
-  const ex = $('btn-export-wifi');
-  if (ex) ex.onclick = exportWifi;
-}
-
-async function renderUndo() {
-  $('page').innerHTML = '<div class="empty"><span class="spinner"></span></div>';
-  const entries = await invoke('list_undo');
-  if (!entries.length) {
-    $('page').innerHTML = '<div class="empty">لا توجد تغييرات للتراجع عنها على هذا الجهاز.</div>';
-    return;
-  }
-  $('page').innerHTML =
-    `<div class="row" style="margin-bottom:12px"><div class="card-desc">التغييرات التي طبّقتها الأداة على هذا الجهاز، الأحدث أولاً.</div>
-     <button class="btn small danger" id="btn-undo-all">تراجع عن الكل</button></div>` +
-    entries
-      .map(
-        (e) => `<div class="card"><div class="card-body"><div class="row">
-          <div><div class="card-title">${esc(e.title_ar)}</div><div class="card-desc" dir="ltr" style="text-align:right">${esc(e.applied_at)}</div>
-          <div class="card-desc" id="undo-err-${esc(e.tweak_id)}" style="color:var(--bad)"></div></div>
-          <button class="btn small" data-undo="${esc(e.tweak_id)}">تراجع</button></div></div></div>`,
-      )
-      .join('');
-  $('btn-undo-all').onclick = undoAll;
-}
-
-async function renderFixes() {
-  const fixes = await invoke('list_fixes');
-  $('page').innerHTML = fixes
-    .map(
-      (f) => `<div class="card"><div class="card-body">
-        <div class="row"><div>
-          <div class="card-title">${esc(f.title_ar)} ${NEEDS[f.needs] ? `<span class="badge">${NEEDS[f.needs]}</span>` : ''}<span class="badge warn">لا يمكن التراجع عنه</span></div>
-          <div class="card-desc">${esc(f.desc_ar)}</div>
-        </div><button class="btn small" data-fix="${esc(f.id)}">تشغيل</button></div>
-        <pre class="out" id="fix-out-${esc(f.id)}" hidden></pre>
-      </div></div>`,
-    )
-    .join('');
-}
-
-function render() {
-  renderNav();
-  const sec = SECTIONS.find((s) => s[0] === state.page);
-  const extra = EXTRA.find((s) => s[0] === state.page);
-  $('page-title').textContent = (sec || extra)[1];
-  $('select-all-wrap').style.visibility = sec ? 'visible' : 'hidden';
-  if (sec) renderSection(state.page);
-  else if (state.page === 'undo') renderUndo().catch((e) => toast(errText(e)));
-  else renderFixes().catch((e) => toast(errText(e)));
-}
-
-function renderWarnings() {
-  $('warnings').innerHTML = state.warnings.map((w) => `<div class="banner">${esc(w)}</div>`).join('');
-}
-
-// ---------- actions ----------
-async function refreshTweaks() {
-  const [tweaks, warnings] = await invoke('list_tweaks');
-  state.tweaks = tweaks;
-  state.warnings = warnings;
-  renderWarnings();
-  render();
-}
-
-const ICON = { Ok: '✓', Skipped: '⏭', Failed: '✗' };
-function statusOf(s) {
-  if (s === 'Ok') return ['Ok', ''];
-  const [k, v] = Object.entries(s)[0];
-  return [k, v];
-}
-
-function progressList(items) {
-  return `<ul class="items">${items
-    .map((t) => `<li id="pi-${esc(t.id)}"><span class="icon"><span class="spinner"></span></span><div><div>${esc(t.title_ar)}</div><div class="reason"></div></div></li>`)
-    .join('')}</ul><div id="progress-summary"></div>`;
-}
-
-function markItem(item) {
-  const li = document.getElementById('pi-' + item.id);
-  if (!li) return;
-  const [kind, reason] = statusOf(item.status);
-  li.className = 'st-' + kind;
-  li.querySelector('.icon').textContent = ICON[kind];
-  const extra = [reason, ...(item.notes || [])].filter(Boolean).join(' — ');
-  li.querySelector('.reason').textContent = extra;
-}
-
-const CANCELLED = 'أُلغي';
-let cancelRequested = false;
-
-/// "Cancel" for the progress window: the run stops after the setting in progress.
-function cancelButton() {
-  return {
-    label: 'إلغاء العملية',
-    cls: 'danger',
-    onClick: async (e) => {
-      cancelRequested = true;
-      e.target.disabled = true;
-      e.target.textContent = 'سيتوقف بعد الإعداد الحالي…';
-      try {
-        await invoke('cancel_run');
-      } catch {}
-    },
-  };
-}
-
-function summarize(report, verb) {
-  const n = { Ok: 0, Skipped: 0, Failed: 0 };
-  for (const it of report.items) n[statusOf(it.status)[0]]++;
-  const cancelled = report.items.filter((it) => statusOf(it.status)[1] === CANCELLED).length;
-  let html = `<div class="summary">${verb}: ${n.Ok} ✓ · تخطّي: ${n.Skipped} · فشل: ${n.Failed}`;
-  if (cancelled) html += `<br><b>أُلغيت العملية: لم يُنفَّذ ${cancelled} من الإعدادات المختارة.</b>`;
-  if (NEEDS_SUMMARY[report.needs]) html += `<br><b>${NEEDS_SUMMARY[report.needs]}</b>`;
-  html += '</div>';
-  if (report.warnings.length) html += report.warnings.map((w) => `<div class="banner" style="margin-top:8px">${esc(w)}</div>`).join('');
-  if (state.info && state.info.log_path) html += `<div class="card-desc" style="margin-top:8px">السجل: <span dir="ltr">${esc(state.info.log_path)}</span></div>`;
-  return html;
-}
-
-async function applyFlow(selected) {
-  selected = selected.filter((id) => {
-    const t = state.tweaks.find((x) => x.id === id);
-    return t && !unsupported(t);
-  });
-  if (!selected.length) return toast('اختر إعداداً واحداً على الأقل');
-  const ok = await confirmBox('تنفيذ', `سيُطبَّق ${selected.length} إعداد على هذا الجهاز وعلى كل حساباته.\nستُنشأ نقطة استعادة أولاً.`);
-  if (!ok) return;
-  const items = selected.map((id) => state.tweaks.find((t) => t.id === id));
-  cancelRequested = false;
-  await invoke('begin_run');
-  openModal('جارٍ التنفيذ…', '<p><span class="spinner"></span> إنشاء نقطة استعادة…</p>', [cancelButton()]);
-  const stoppedBeforeStart = () => {
-    closeModal();
-    toast('أُلغيت العملية، ولم يُطبَّق أي إعداد');
-  };
-  try {
-    const notes = await invoke('create_restore_point');
-    if (notes.length) toast(notes.join(' — '));
-  } catch (e) {
-    if (cancelRequested) return stoppedBeforeStart();
-    const go = await confirmBox('تعذّر إنشاء نقطة استعادة', `${errText(e)}\n\nأكمل أم توقف؟`, 'أكمل', 'توقف');
-    if (!go) return;
-  }
-  if (cancelRequested) return stoppedBeforeStart();
-  openModal('جارٍ التنفيذ…', progressList(items), [cancelButton()]);
-  const unlisten = await listen('progress', (ev) => markItem(ev.payload));
-  try {
-    const report = await invoke('apply', { selected, params: paramsForRun() });
-    report.items.forEach(markItem);
-    $('modal-title').textContent = 'انتهى التنفيذ';
-    $('progress-summary').innerHTML = summarize(report, 'تم');
-    if ($('clear-after').checked) {
-      // Failed items stay ticked so they can be retried with one click.
-      for (const it of report.items) if (statusOf(it.status)[0] !== 'Failed') state.selected.delete(it.id);
-    }
-  } catch (e) {
-    $('modal-title').textContent = 'حدث خطأ';
-    $('progress-summary').innerHTML = `<div class="banner bad">${esc(errText(e))}</div>`;
-  } finally {
-    unlisten();
-    openActions([{ label: 'إغلاق', cls: 'primary', onClick: closeModal }]);
-    refreshTweaks().catch(() => {});
-  }
-}
-
 function openActions(actions) {
   const box = $('modal-actions');
   box.innerHTML = '';
@@ -365,66 +59,395 @@ function openActions(actions) {
   }
 }
 
+function openModal(title, bodyHtml, actions) {
+  $('modal-title').textContent = title;
+  $('modal-body').innerHTML = bodyHtml;
+  openActions(actions);
+  $('modal').hidden = false;
+}
+const closeModal = () => ($('modal').hidden = true);
+
+function confirmBox(title, text, ok = t('ui.continue'), cancel = t('ui.cancel'), danger = false) {
+  return new Promise((resolve) => {
+    openModal(title, `<p class="confirm-text">${esc(text)}</p>`, [
+      { label: ok, cls: danger ? 'danger' : 'primary', onClick: () => { closeModal(); resolve(true); } },
+      { label: cancel, onClick: () => { closeModal(); resolve(false); } },
+    ]);
+  });
+}
+
+// ---------- params ----------
+function paramValue(tw, spec) {
+  const p = state.params[tw.id] || {};
+  if (p[spec.key] !== undefined) return p[spec.key];
+  if (spec.key === 'tz' && state.tz) return state.tz.current;
+  return spec.default;
+}
+
+function setParam(id, key, value) {
+  (state.params[id] ||= {})[key] = value;
+}
+
+function paramsForRun() {
+  const out = {};
+  for (const tw of state.tweaks) {
+    if (!tw.params.length) continue;
+    out[tw.id] = {};
+    for (const spec of tw.params) out[tw.id][spec.key] = paramValue(tw, spec);
+  }
+  return out;
+}
+
+// ---------- shortcut capture ----------
+const CODE_KEYS = {
+  Space: 'Space', Pause: 'Pause', Insert: 'Insert', Delete: 'Delete', Home: 'Home', End: 'End', PageUp: 'PageUp',
+  PageDown: 'PageDown', ArrowLeft: 'Left', ArrowUp: 'Up', ArrowRight: 'Right', ArrowDown: 'Down', Tab: 'Tab', Enter: 'Enter',
+  Escape: 'Esc', Backspace: 'Backspace', ScrollLock: 'ScrollLock', ContextMenu: 'Apps', Backquote: '`', Minus: '-', Equal: '=',
+  BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/',
+};
+
+function keyFromCode(code) {
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
+  return CODE_KEYS[code] || null;
+}
+
+/** Same rules as KeyFlip, which checks again before saving. */
+function hotkeyProblem(combo) {
+  const parts = combo.split('+');
+  const key = parts[parts.length - 1];
+  const strong = parts.some((p) => p === 'Ctrl' || p === 'Alt' || p === 'Win');
+  const nonTyping = /^F\d+$/.test(key) || ['Pause', 'ScrollLock', 'Insert', 'Apps'].includes(key);
+  if (!strong && !nonTyping) return t('keyflip.err.types_text');
+  if (combo === 'Ctrl+C' || combo === 'Ctrl+V') return t('keyflip.err.copy_paste');
+  return '';
+}
+
+/** Allowed, but known to misbehave on some machines. */
+function hotkeyWarning(combo) {
+  const key = combo.split('+').pop();
+  return /^F([1-9]|1[0-2])$/.test(key) ? t('keyflip.warn.fkey') : '';
+}
+
+function renderParam(tw, spec) {
+  const v = paramValue(tw, spec);
+  const label = `<span>${esc(spec.label)}</span>`;
+  if (spec.kind === 'choice') {
+    let opts = spec.options;
+    if (spec.key === 'tz') opts = state.tz ? state.tz.list : [[v, v || '…']];
+    const o = opts.map(([val, text]) => `<option value="${esc(val)}" ${val === v ? 'selected' : ''}>${esc(text)}</option>`).join('');
+    return `<label>${label}<select data-t="${esc(tw.id)}" data-k="${esc(spec.key)}">${o}</select></label>`;
+  }
+  if (spec.kind === 'hotkey') {
+    const err = hotkeyProblem(v);
+    return `<label>${label}<input type="text" dir="ltr" class="hotkey" readonly data-hk-t="${esc(tw.id)}" data-hk-k="${esc(spec.key)}" value="${esc(v)}" title="${esc(t('ui.hotkey_hint'))}"></label>
+      <div class="note-red" data-hk-err="${esc(tw.id)}">${esc(err)}</div>
+      <div class="note-warn" data-hk-warn="${esc(tw.id)}">${esc(err ? '' : hotkeyWarning(v))}</div>`;
+  }
+  const ph = tw.id === 'carry.rename' && state.info ? state.info.computer_name : '';
+  return `<label>${label}<input type="text" dir="ltr" data-t="${esc(tw.id)}" data-k="${esc(spec.key)}" value="${esc(v)}" placeholder="${esc(ph)}"></label>`;
+}
+
+// ---------- rendering ----------
+function unsupported(tw) {
+  return tw.min_build && state.info && state.info.os_build && state.info.os_build < tw.min_build;
+}
+
+const needsBadge = (needs) => (needs === 'None' ? '' : `<span class="badge">${esc(t('ui.needs.' + needs))}</span>`);
+
+function renderNav() {
+  const counts = {};
+  for (const tw of state.tweaks) if (state.selected.has(tw.id)) counts[tw.section] = (counts[tw.section] || 0) + 1;
+  const link = (id) => {
+    const c = counts[id] || 0;
+    const cnt = SECTIONS.includes(id) ? `<span class="count ${c ? 'on' : ''}">${c || ''}</span>` : '';
+    return `<a data-page="${id}" class="${state.page === id ? 'active' : ''}"><span>${esc(t('section.' + id))}</span>${cnt}</a>`;
+  };
+  $('nav').innerHTML = SECTIONS.map(link).join('') + '<div class="sep"></div>' + EXTRA.map(link).join('');
+  $('sel-count').textContent = t('ui.selected_count', { count: state.selected.size });
+}
+
+function card(tw) {
+  const off = unsupported(tw);
+  const checked = state.selected.has(tw.id) && !off;
+  const badges = [];
+  if (tw.applied === true) badges.push(`<span class="badge ok">${esc(t('ui.badge.applied'))}</span>`);
+  badges.push(needsBadge(tw.needs));
+  if (!tw.reversible) badges.push(`<span class="badge warn">${esc(t('ui.badge.irreversible'))}</span>`);
+  if (off) badges.push(`<span class="badge warn">${esc(t('ui.badge.unsupported'))}</span>`);
+  const params = tw.params.length ? `<div class="params">${tw.params.map((p) => renderParam(tw, p)).join('')}</div>` : '';
+  return `<div class="card ${checked ? 'checked' : ''} ${off ? 'disabled' : ''}">
+    <input type="checkbox" data-id="${esc(tw.id)}" ${checked ? 'checked' : ''} ${off ? 'disabled' : ''}>
+    <div class="card-body">
+      <div class="card-title">${esc(tw.title)} ${badges.join('')}</div>
+      <div class="card-desc">${esc(tw.desc)}</div>
+      ${params}
+    </div>
+  </div>`;
+}
+
+function renderSection(section) {
+  const list = state.tweaks.filter((tw) => tw.section === section);
+  let html = '';
+  if (section === 'Carry') {
+    html += `<div class="card"><div class="card-body">
+      <div class="row"><div>
+        <div class="card-title">${esc(t('ui.wifi_export.title'))}</div>
+        <div class="card-desc">${esc(t('ui.wifi_export.desc'))}</div>
+        <div class="note-red">${esc(t('ui.wifi_export.warn'))}</div>
+      </div><button class="btn small" id="btn-export-wifi">${esc(t('ui.wifi_export.button'))}</button></div>
+    </div></div>`;
+  }
+  if (section === 'Apps' && !list.length) html += `<div class="empty">${esc(t('ui.apps_empty'))}</div>`;
+  html += list.map(card).join('');
+  $('page').innerHTML = html;
+  const enabled = list.filter((tw) => !unsupported(tw));
+  $('select-all').checked = enabled.length > 0 && enabled.every((tw) => state.selected.has(tw.id));
+  const ex = $('btn-export-wifi');
+  if (ex) ex.onclick = exportWifi;
+}
+
+async function renderUndo() {
+  $('page').innerHTML = '<div class="empty"><span class="spinner"></span></div>';
+  const entries = await invoke('list_undo');
+  if (!entries.length) {
+    $('page').innerHTML = `<div class="empty">${esc(t('ui.undo.empty'))}</div>`;
+    return;
+  }
+  $('page').innerHTML =
+    `<div class="row page-intro"><div class="card-desc">${esc(t('ui.undo.intro'))}</div>
+     <button class="btn small danger" id="btn-undo-all">${esc(t('ui.undo.all'))}</button></div>` +
+    entries
+      .map(
+        (e) => `<div class="card"><div class="card-body"><div class="row">
+          <div><div class="card-title">${esc(e.title)}</div><div class="card-desc ltr-value">${esc(e.applied_at)}</div>
+          <div class="card-desc error-text" id="undo-err-${esc(e.tweak_id)}"></div></div>
+          <button class="btn small" data-undo="${esc(e.tweak_id)}">${esc(t('ui.undo.one'))}</button></div></div></div>`,
+      )
+      .join('');
+  $('btn-undo-all').onclick = undoAll;
+}
+
+async function renderFixes() {
+  const fixes = await invoke('list_fixes');
+  $('page').innerHTML = fixes
+    .map(
+      (f) => `<div class="card"><div class="card-body">
+        <div class="row"><div>
+          <div class="card-title">${esc(f.title)} ${needsBadge(f.needs)}<span class="badge warn">${esc(t('ui.badge.irreversible'))}</span></div>
+          <div class="card-desc">${esc(f.desc)}</div>
+        </div><button class="btn small" data-fix="${esc(f.id)}">${esc(t('ui.fix.run'))}</button></div>
+        <pre class="out" id="fix-out-${esc(f.id)}" hidden></pre>
+      </div></div>`,
+    )
+    .join('');
+}
+
+function render() {
+  renderNav();
+  const isSection = SECTIONS.includes(state.page);
+  $('page-title').textContent = t('section.' + state.page);
+  $('select-all-wrap').style.visibility = isSection ? 'visible' : 'hidden';
+  if (isSection) renderSection(state.page);
+  else if (state.page === 'undo') renderUndo().catch((e) => toast(errText(e)));
+  else renderFixes().catch((e) => toast(errText(e)));
+}
+
+function renderWarnings() {
+  $('warnings').innerHTML = state.warnings.map((w) => `<div class="banner">${esc(w)}</div>`).join('');
+}
+
+function renderPcName() {
+  if (!state.info) return;
+  // The isolate marks keep a left-to-right name in place inside Arabic text.
+  const name = '⁨' + state.info.computer_name + '⁩';
+  $('pc-name').textContent = t('ui.pc_accounts', { name, count: state.info.users.length });
+}
+
+// ---------- actions ----------
+async function refreshTweaks() {
+  const [tweaks, warnings] = await invoke('list_tweaks');
+  state.tweaks = tweaks;
+  state.warnings = warnings;
+  renderWarnings();
+  render();
+}
+
+async function switchLanguage(lang) {
+  try {
+    state.ui = await invoke('set_language', { lang });
+  } catch (e) {
+    toast(errText(e));
+    state.ui = await invoke('get_ui');
+  }
+  translateStatic();
+  renderPcName();
+  await refreshTweaks();
+}
+
+const ICON = { Ok: '✓', Skipped: '⏭', Cancelled: '⏹', Failed: '✗' };
+
+/** `[kind, reason]` from a serialized `Status`. */
+function statusOf(s) {
+  if (s === 'Ok') return ['Ok', ''];
+  if (s === 'Cancelled') return ['Cancelled', t('ui.cancelled')];
+  const [kind, reason] = Object.entries(s)[0];
+  return [kind, reason];
+}
+
+function progressList(items) {
+  return `<ul class="items">${items
+    .map((it) => `<li id="pi-${esc(it.id)}"><span class="icon"><span class="spinner"></span></span><div><div>${esc(it.title)}</div><div class="reason"></div></div></li>`)
+    .join('')}</ul><div id="progress-summary"></div>`;
+}
+
+function markItem(item) {
+  const li = document.getElementById('pi-' + item.id);
+  if (!li) return;
+  const [kind, reason] = statusOf(item.status);
+  li.className = 'st-' + kind;
+  li.querySelector('.icon').textContent = ICON[kind];
+  li.querySelector('.reason').textContent = [reason, ...(item.notes || [])].filter(Boolean).join(' — ');
+}
+
+let cancelRequested = false;
+
+/** "Cancel" for the progress window: the run stops after the setting in progress. */
+function cancelButton() {
+  return {
+    label: t('ui.cancel_run'),
+    cls: 'danger',
+    onClick: async (e) => {
+      cancelRequested = true;
+      e.target.disabled = true;
+      e.target.textContent = t('ui.cancel_pending');
+      try {
+        await invoke('cancel_run');
+      } catch {}
+    },
+  };
+}
+
+function summarize(report, doneKey) {
+  const n = { Ok: 0, Skipped: 0, Cancelled: 0, Failed: 0 };
+  for (const it of report.items) n[statusOf(it.status)[0]]++;
+  let html = `<div class="summary">${esc(t('ui.summary.counts', { done: t(doneKey), ok: n.Ok, skipped: n.Skipped, failed: n.Failed }))}`;
+  if (n.Cancelled) html += `<br><b>${esc(t('ui.summary.cancelled', { count: n.Cancelled }))}</b>`;
+  if (report.needs !== 'None') html += `<br><b>${esc(t('ui.needs_summary.' + report.needs))}</b>`;
+  html += '</div>';
+  html += report.warnings.map((w) => `<div class="banner spaced">${esc(w)}</div>`).join('');
+  if (state.info && state.info.log_path) {
+    html += `<div class="card-desc spaced">${esc(t('ui.log'))} <span dir="ltr">${esc(state.info.log_path)}</span></div>`;
+  }
+  return html;
+}
+
+async function applyFlow(selected) {
+  selected = selected.filter((id) => {
+    const tw = state.tweaks.find((x) => x.id === id);
+    return tw && !unsupported(tw);
+  });
+  if (!selected.length) return toast(t('ui.pick_one'));
+  if (!(await confirmBox(t('ui.apply'), t('ui.apply.confirm', { count: selected.length })))) return;
+  const items = selected.map((id) => state.tweaks.find((tw) => tw.id === id));
+  cancelRequested = false;
+  await invoke('begin_run');
+  openModal(t('ui.running'), `<p><span class="spinner"></span> ${esc(t('ui.restore_point'))}</p>`, [cancelButton()]);
+  const stoppedBeforeStart = () => {
+    closeModal();
+    toast(t('ui.cancelled_before_start'));
+  };
+  try {
+    const notes = await invoke('create_restore_point');
+    if (notes.length) toast(notes.join(' — '));
+  } catch (e) {
+    if (cancelRequested) return stoppedBeforeStart();
+    const go = await confirmBox(t('ui.restore_failed.title'), t('ui.restore_failed.ask', { error: errText(e) }), t('ui.go_on'), t('ui.stop'));
+    if (!go) return;
+  }
+  if (cancelRequested) return stoppedBeforeStart();
+  openModal(t('ui.running'), progressList(items), [cancelButton()]);
+  const unlisten = await listen('progress', (ev) => markItem(ev.payload));
+  try {
+    const report = await invoke('apply', { selected, params: paramsForRun() });
+    report.items.forEach(markItem);
+    $('modal-title').textContent = t('ui.done');
+    $('progress-summary').innerHTML = summarize(report, 'ui.summary.done');
+    if ($('clear-after').checked) {
+      // Failed items stay ticked so they can be retried with one click.
+      for (const it of report.items) if (statusOf(it.status)[0] !== 'Failed') state.selected.delete(it.id);
+    }
+  } catch (e) {
+    $('modal-title').textContent = t('ui.error');
+    $('progress-summary').innerHTML = `<div class="banner bad">${esc(errText(e))}</div>`;
+  } finally {
+    unlisten();
+    openActions([{ label: t('ui.close'), cls: 'primary', onClick: closeModal }]);
+    refreshTweaks().catch(() => {});
+  }
+}
+
 async function undoOne(id, btn) {
-  const entry = btn.closest('.card').querySelector('.card-title').textContent;
-  if (!(await confirmBox('تراجع', `سيُرجَع "${entry}" إلى ما كان عليه قبل الأداة.`))) return;
+  const name = btn.closest('.card').querySelector('.card-title').textContent;
+  if (!(await confirmBox(t('ui.undo.one'), t('ui.undo.confirm', { name })))) return;
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span>';
   try {
     await invoke('undo', { tweakId: id });
-    toast('تم التراجع');
+    toast(t('ui.summary.undone'));
   } catch (e) {
     const el = document.getElementById('undo-err-' + id);
     if (el) el.textContent = errText(e);
-    toast('فشل جزء من التراجع');
+    toast(t('ui.undo.partial'));
   }
   await refreshTweaks();
 }
 
 async function undoAll() {
   const entries = await invoke('list_undo');
-  if (!(await confirmBox('تراجع عن الكل', `سيُرجَع ${entries.length} تغيير إلى ما كان عليه.`, 'تراجع عن الكل', 'إلغاء', true))) return;
+  const ok = await confirmBox(t('ui.undo.all'), t('ui.undo.all_confirm', { count: entries.length }), t('ui.undo.all'), t('ui.cancel'), true);
+  if (!ok) return;
   cancelRequested = false;
   await invoke('begin_run');
-  openModal('جارٍ التراجع…', progressList(entries.map((e) => ({ id: e.tweak_id, title_ar: e.title_ar }))), [cancelButton()]);
+  openModal(t('ui.undoing'), progressList(entries.map((e) => ({ id: e.tweak_id, title: e.title }))), [cancelButton()]);
   const unlisten = await listen('progress', (ev) => markItem(ev.payload));
   try {
     const report = await invoke('undo_all');
     report.items.forEach(markItem);
-    $('modal-title').textContent = 'انتهى التراجع';
-    $('progress-summary').innerHTML = summarize(report, 'تم التراجع');
+    $('modal-title').textContent = t('ui.undo.finished');
+    $('progress-summary').innerHTML = summarize(report, 'ui.summary.undone');
   } catch (e) {
     $('progress-summary').innerHTML = `<div class="banner bad">${esc(errText(e))}</div>`;
   } finally {
     unlisten();
-    openActions([{ label: 'إغلاق', cls: 'primary', onClick: closeModal }]);
+    openActions([{ label: t('ui.close'), cls: 'primary', onClick: closeModal }]);
     refreshTweaks().catch(() => {});
   }
 }
 
 async function runFix(id, btn) {
   const title = btn.closest('.card').querySelector('.card-title').firstChild.textContent.trim();
-  if (!(await confirmBox(title, 'هذا الإصلاح لا يمكن التراجع عنه، وقد يستغرق بعض الوقت. متابعة؟'))) return;
+  if (!(await confirmBox(title, t('ui.fix.confirm')))) return;
   const out = document.getElementById('fix-out-' + id);
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span>';
   out.hidden = false;
-  out.textContent = 'جارٍ التشغيل…';
+  out.textContent = t('ui.fix.running');
   try {
     out.textContent = await invoke('run_fix', { id });
   } catch (e) {
     out.textContent = errText(e);
   }
   btn.disabled = false;
-  btn.textContent = 'تشغيل';
+  btn.textContent = t('ui.fix.run');
 }
 
 async function exportWifi() {
-  const ok = await confirmBox('تصدير الشبكات', 'ستُحفظ كل شبكات Wi-Fi في هذا الجهاز مع كلمات مرورها بنص واضح في الفلاش. متابعة؟');
-  if (!ok) return;
+  if (!(await confirmBox(t('ui.wifi_export.confirm_title'), t('ui.wifi_export.confirm')))) return;
   try {
-    const n = await invoke('export_wifi');
-    toast(`في الفلاش الآن ${n} شبكة`);
+    const count = await invoke('export_wifi');
+    toast(t('ui.wifi_export.done', { count }));
   } catch (e) {
     toast(errText(e));
   }
@@ -437,10 +460,10 @@ function currentProfile() {
 async function loadSaved() {
   const p = await invoke('load_profile');
   if (!p.selected.length) {
-    toast('لا توجد اختيارات محفوظة');
+    toast(t('ui.saved_none'));
     return false;
   }
-  const ids = new Set(state.tweaks.map((t) => t.id));
+  const ids = new Set(state.tweaks.map((tw) => tw.id));
   state.selected = new Set(p.selected.filter((id) => ids.has(id)));
   for (const [id, kv] of Object.entries(p.params || {})) for (const [k, v] of Object.entries(kv)) setParam(id, k, v);
   render();
@@ -472,8 +495,8 @@ document.addEventListener('change', (e) => {
   } else if (el.matches('[data-t][data-k]')) {
     setParam(el.dataset.t, el.dataset.k, el.value.trim());
   } else if (el.id === 'select-all') {
-    for (const t of state.tweaks.filter((x) => x.section === state.page && !unsupported(x))) {
-      el.checked ? state.selected.add(t.id) : state.selected.delete(t.id);
+    for (const tw of state.tweaks.filter((x) => x.section === state.page && !unsupported(x))) {
+      el.checked ? state.selected.add(tw.id) : state.selected.delete(tw.id);
     }
     render();
   }
@@ -497,24 +520,26 @@ document.addEventListener('keydown', (e) => {
   const combo = [...mods, key].join('+');
   el.value = combo;
   setParam(el.dataset.hkT, el.dataset.hkK, combo);
-  const err = document.querySelector(`[data-hk-err="${CSS.escape(el.dataset.hkT)}"]`);
   const problem = hotkeyProblem(combo);
+  const err = document.querySelector(`[data-hk-err="${CSS.escape(el.dataset.hkT)}"]`);
   if (err) err.textContent = problem;
   const warn = document.querySelector(`[data-hk-warn="${CSS.escape(el.dataset.hkT)}"]`);
   if (warn) warn.textContent = problem ? '' : hotkeyWarning(combo);
 });
+
 document.addEventListener('focusout', (e) => {
   const el = e.target;
   if (el.matches && el.matches('input.hotkey') && el.value.endsWith('…')) {
-    const t = state.tweaks.find((x) => x.id === el.dataset.hkT);
-    if (t) el.value = paramValue(t, t.params.find((p) => p.key === el.dataset.hkK));
+    const tw = state.tweaks.find((x) => x.id === el.dataset.hkT);
+    if (tw) el.value = paramValue(tw, tw.params.find((p) => p.key === el.dataset.hkK));
   }
 });
 
+$('btn-lang').onclick = (e) => switchLanguage(e.currentTarget.dataset.lang);
 $('btn-select-all').onclick = () => {
-  for (const t of state.tweaks) if (!unsupported(t)) state.selected.add(t.id);
+  for (const tw of state.tweaks) if (!unsupported(tw)) state.selected.add(tw.id);
   render();
-  toast(`تم تحديد ${state.selected.size} إعداد في كل الأقسام`);
+  toast(t('ui.selected_everywhere', { count: state.selected.size }));
 };
 $('btn-clear-all').onclick = () => {
   state.selected.clear();
@@ -533,12 +558,12 @@ $('btn-apply').onclick = () => applyFlow([...state.selected]);
 $('btn-save').onclick = async () => {
   try {
     await invoke('save_profile', { profile: currentProfile() });
-    toast('تم حفظ الاختيارات في config\\profile.json');
+    toast(t('ui.saved_to'));
   } catch (e) {
     toast(errText(e));
   }
 };
-$('btn-load').onclick = () => loadSaved().then((ok) => ok && toast('تم تحميل الاختيارات المحفوظة')).catch((e) => toast(errText(e)));
+$('btn-load').onclick = () => loadSaved().then((ok) => ok && toast(t('ui.loaded'))).catch((e) => toast(errText(e)));
 $('btn-run-saved').onclick = async () => {
   try {
     if (await loadSaved()) await applyFlow([...state.selected]);
@@ -547,18 +572,20 @@ $('btn-run-saved').onclick = async () => {
   }
 };
 
-listen('close-blocked', () => toast('انتظر حتى ينتهي التنفيذ قبل إغلاق البرنامج'));
+listen('close-blocked', () => toast(t('ui.close_blocked')));
 
 // ---------- start ----------
 (async () => {
   try {
+    state.ui = await invoke('get_ui');
+    translateStatic();
     state.info = await invoke('system_info');
-    $('pc-name').textContent = `${state.info.computer_name} · ${state.info.users.length} حساب`;
+    renderPcName();
     $('dry-banner').hidden = !state.info.dry_run;
     await refreshTweaks();
     invoke('list_timezones')
       .then(([list, current]) => {
-        state.tz = { list: list.map(([id, label]) => [id, label]), current };
+        state.tz = { list, current };
         if (state.page === 'Region') render();
       })
       .catch(() => {});

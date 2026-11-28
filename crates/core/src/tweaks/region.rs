@@ -28,6 +28,16 @@ pub fn parse_tzutil_list(out: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The current user's culture name, such as "ar-SA".
+pub fn current_culture(ctx: &Ctx) -> Option<String> {
+    let u = ctx.current_user()?;
+    let key = ctx.key(&RegLoc::user(u.user_ref.clone(), INTL)).ok()?;
+    match ctx.reg.get(&key, "LocaleName") {
+        Ok(Some(RegData::Sz(s))) if !s.is_empty() => Some(s),
+        _ => None,
+    }
+}
+
 /// All time zones plus the current one.
 pub fn list_timezones(ctx: &Ctx) -> anyhow::Result<(Vec<(String, String)>, String)> {
     let list = run_ok(ctx, "tzutil", &["/l"])?;

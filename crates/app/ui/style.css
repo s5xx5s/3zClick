@@ -46,16 +46,23 @@ button, input, select { font: inherit; color: inherit; }
 
 .app { display: flex; height: calc(100vh - 64px); }
 .sidebar {
-  width: 240px; flex-shrink: 0; background: var(--side);
+  width: 240px; flex-shrink: 0; background: var(--side); display: flex; flex-direction: column;
   border-inline-start: 1px solid var(--line); overflow-y: auto; padding: 16px 10px;
 }
+#nav { flex: 1; }
+.side-foot { padding: 12px 8px 0; }
 .brand { display: flex; gap: 10px; align-items: center; padding: 4px 8px 16px; }
 .logo {
   width: 36px; height: 36px; border-radius: 9px; background: var(--accent); color: #fff;
   display: grid; place-items: center; font-weight: 700; font-size: 20px;
 }
 .brand-title { font-weight: 700; font-size: 16px; }
-.brand-sub { color: var(--muted); font-size: 12px; direction: ltr; text-align: right; }
+.brand-text { flex: 1; min-width: 0; }
+.brand-sub { color: var(--muted); font-size: 12px; }
+.lang-toggle { width: 100%; }
+/* Left-to-right values (names, dates) kept aligned with the page's reading edge. */
+.ltr-value { direction: ltr; text-align: left; }
+html[dir=rtl] .ltr-value { text-align: right; }
 nav a {
   display: flex; justify-content: space-between; align-items: center;
   padding: 9px 12px; border-radius: 8px; cursor: pointer; color: var(--text);
@@ -115,12 +122,20 @@ input.hotkey:focus { outline: 2px solid var(--accent); background: var(--accent-
   position: fixed; bottom: 0; inset-inline: 0; height: 64px; background: var(--panel);
   border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; padding: 0 20px;
 }
-.bar-info { color: var(--muted); display: flex; align-items: center; gap: 10px; }
+.bar-info { color: var(--muted); display: flex; align-items: center; gap: 10px; min-width: 0; white-space: nowrap; }
 .clear-after { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; }
 .clear-after input { accent-color: var(--accent); }
-.bar-actions { display: flex; gap: 8px; }
+.bar-actions { display: flex; gap: 8px; flex-shrink: 0; }
+/* Narrow windows: the secondary footer buttons give way first. */
+@media (max-width: 1000px) {
+  #btn-select-all, #btn-clear-all { display: none; }
+}
 
 .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.page-intro { margin-bottom: 12px; }
+.error-text { color: var(--bad); }
+.spaced { margin-top: 8px; }
+.confirm-text { white-space: pre-line; line-height: 1.7; }
 .empty { color: var(--muted); padding: 40px 0; text-align: center; }
 pre.out {
   direction: ltr; text-align: left; background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
@@ -140,7 +155,7 @@ pre.out {
 .items .icon { width: 20px; text-align: center; flex-shrink: 0; }
 .items .reason { color: var(--muted); font-size: 12px; }
 .items .st-Ok .icon { color: var(--ok); }
-.items .st-Skipped .icon { color: var(--skip); }
+.items .st-Skipped .icon, .items .st-Cancelled .icon { color: var(--skip); }
 .items .st-Failed .icon { color: var(--bad); }
 .items .st-Failed .reason { color: var(--bad); }
 .summary { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--accent-soft); }

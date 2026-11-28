@@ -3,28 +3,31 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>تجهيز ويندوز</title>
+  <title data-i18n="app.name"></title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <div class="app">
     <aside class="sidebar">
       <div class="brand">
-        <div class="logo">W</div>
-        <div>
-          <div class="brand-title">تجهيز ويندوز</div>
-          <div class="brand-sub" id="pc-name">…</div>
+        <div class="logo">3z</div>
+        <div class="brand-text">
+          <div class="brand-title" data-i18n="app.name"></div>
+          <div class="brand-sub" id="pc-name"></div>
         </div>
       </div>
       <nav id="nav"></nav>
+      <div class="side-foot">
+        <button class="btn small lang-toggle" id="btn-lang" data-i18n-title="ui.language"></button>
+      </div>
     </aside>
 
     <main class="main">
-      <div id="dry-banner" class="banner warn" hidden>وضع التجربة: لن يتغيّر أي شيء في الجهاز، فقط يُكتب ما كان سيحدث في السجل.</div>
+      <div id="dry-banner" class="banner warn" data-i18n="ui.dry_banner" hidden></div>
       <div id="warnings"></div>
       <header class="page-head">
-        <h1 id="page-title">…</h1>
-        <label class="select-all" id="select-all-wrap"><input type="checkbox" id="select-all"> تحديد الكل</label>
+        <h1 id="page-title"></h1>
+        <label class="select-all" id="select-all-wrap"><input type="checkbox" id="select-all"> <span data-i18n="ui.select_all"></span></label>
       </header>
       <section id="page"></section>
     </main>
@@ -32,16 +35,16 @@
 
   <footer class="bar">
     <div class="bar-info">
-      <span><span id="sel-count">0</span> مختار</span>
-      <button class="btn small ghost" id="btn-select-all">تحديد الكل</button>
-      <button class="btn small ghost" id="btn-clear-all">إلغاء التحديد</button>
-      <label class="clear-after"><input type="checkbox" id="clear-after"> إلغاء التحديد بعد التنفيذ</label>
+      <span id="sel-count"></span>
+      <button class="btn small ghost" id="btn-select-all" data-i18n="ui.select_everything"></button>
+      <button class="btn small ghost" id="btn-clear-all" data-i18n="ui.clear_all"></button>
+      <label class="clear-after"><input type="checkbox" id="clear-after"> <span data-i18n="ui.clear_after"></span></label>
     </div>
     <div class="bar-actions">
-      <button class="btn ghost" id="btn-save">حفظ الاختيارات</button>
-      <button class="btn ghost" id="btn-load">تحميل المحفوظ</button>
-      <button class="btn ghost" id="btn-run-saved">نفّذ إعداداتي المحفوظة</button>
-      <button class="btn primary" id="btn-apply">تنفيذ</button>
+      <button class="btn ghost" id="btn-save" data-i18n="ui.save_choices"></button>
+      <button class="btn ghost" id="btn-load" data-i18n="ui.load_choices"></button>
+      <button class="btn ghost" id="btn-run-saved" data-i18n="ui.run_saved"></button>
+      <button class="btn primary" id="btn-apply" data-i18n="ui.apply"></button>
     </div>
   </footer>
 

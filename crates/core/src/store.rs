@@ -53,6 +53,10 @@ impl UndoStore {
         }
     }
 
+    pub fn set_lang(&mut self, lang: Lang) {
+        self.lang = lang;
+    }
+
     pub fn is_readonly(&self) -> bool {
         self.readonly
     }
