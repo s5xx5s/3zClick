@@ -47,7 +47,7 @@ pub struct TweakView {
 #[derive(Serialize)]
 pub struct UndoEntryView {
     tweak_id: String,
-    title_ar: String,
+    title: String,
     applied_at: String,
     count: usize,
 }
@@ -103,8 +103,9 @@ async fn list_tweaks(st: S<'_>) -> Result<(Vec<TweakView>, Vec<String>), String>
 }
 
 #[tauri::command]
-fn list_fixes() -> Vec<FixView> {
-    tweaks::fixes::all_fixes().iter().map(|f| f.view()).collect()
+fn list_fixes(st: S<'_>) -> Vec<FixView> {
+    let lang = st.session.lang;
+    tweaks::fixes::all_fixes().iter().map(|f| f.view(lang)).collect()
 }
 
 #[tauri::command]
@@ -184,7 +185,7 @@ fn list_undo(st: S<'_>) -> Vec<UndoEntryView> {
         .rev()
         .map(|e| UndoEntryView {
             tweak_id: e.tweak_id.clone(),
-            title_ar: e.title_ar.clone(),
+            title: e.title.render(st.session.lang),
             applied_at: e.applied_at.clone(),
             count: e.records.len(),
         })
@@ -258,10 +259,11 @@ async fn export_wifi(st: S<'_>) -> Result<usize, String> {
 }
 
 pub fn run(base: PathBuf, dry: bool) -> anyhow::Result<()> {
-    let session = Session::new(&base, dry)?;
+    let lang = zclick_i18n::system_lang();
+    let session = Session::new(&base, dry, lang)?;
     let mut startup_warnings = if dry { vec![] } else { session.sweep_stale_mounts() };
     let (store, store_warning) = session.store();
-    let (tweaks, tweak_warnings) = tweaks::all(&base);
+    let (tweaks, tweak_warnings) = tweaks::all(&base, lang);
     startup_warnings.extend(tweak_warnings);
     startup_warnings.extend(store_warning);
     let inner = Arc::new(Inner {

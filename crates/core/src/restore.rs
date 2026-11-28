@@ -1,6 +1,7 @@
 use crate::ctx::{Ctx, RegLoc};
 use crate::registry::RegData;
 use crate::store::UndoStore;
+use crate::tweak::Text;
 
 pub const SR_KEY: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SystemRestore";
 
@@ -17,7 +18,7 @@ pub fn create_restore_point(ctx: &Ctx, store: &mut UndoStore) -> anyhow::Result<
         RegData::Dword(0),
         &mut undo,
     )?;
-    store.merge("_restore", "السماح بإنشاء نقاط الاستعادة في أي وقت", undo);
+    store.merge("_restore", &Text::new("undo.restore_frequency"), undo);
     store.save()?;
     let enabled = matches!(
         ctx.reg.get(&ctx.key(&RegLoc::machine(SR_KEY))?, "RPSessionInterval")?,
@@ -25,7 +26,7 @@ pub fn create_restore_point(ctx: &Ctx, store: &mut UndoStore) -> anyhow::Result<
     );
     if !enabled {
         crate::runner::ps_ok(ctx, "Enable-ComputerRestore -Drive \"$env:SystemDrive\\\"")?;
-        notes.push("تم تفعيل حماية النظام على قرص النظام".to_string());
+        notes.push(ctx.t("note.protection_enabled"));
     }
     crate::runner::ps_ok(
         ctx,
@@ -47,7 +48,7 @@ mod tests {
         f.reg
             .set(&KeyPath::hklm(SR_KEY), "RPSessionInterval", &RegData::Dword(1))
             .unwrap();
-        let mut s = UndoStore::empty(&ctx.data_dir.join("undo.json"), None);
+        let mut s = UndoStore::empty(&ctx.data_dir.join("undo.json"), None, ctx.lang);
         let notes = create_restore_point(&ctx, &mut s).unwrap();
         assert!(notes.is_empty());
         assert_eq!(
@@ -68,9 +69,9 @@ mod tests {
         f.reg
             .set(&KeyPath::hklm(SR_KEY), "RPSessionInterval", &RegData::Dword(0))
             .unwrap();
-        let mut s = UndoStore::empty(&ctx.data_dir.join("undo.json"), None);
+        let mut s = UndoStore::empty(&ctx.data_dir.join("undo.json"), None, ctx.lang);
         let notes = create_restore_point(&ctx, &mut s).unwrap();
-        assert_eq!(notes, vec!["تم تفعيل حماية النظام على قرص النظام".to_string()]);
+        assert_eq!(notes, vec![zclick_i18n::t(zclick_i18n::Lang::Ar, "note.protection_enabled")]);
         let lines = f.run.lines();
         assert!(lines[0].contains("Enable-ComputerRestore"));
         assert!(lines[1].contains("Checkpoint-Computer"));
@@ -84,7 +85,7 @@ mod tests {
             .unwrap();
         f.run
             .on("Checkpoint-Computer", Output::fail(1, "The service cannot be started"));
-        let mut s = UndoStore::empty(&ctx.data_dir.join("undo.json"), None);
+        let mut s = UndoStore::empty(&ctx.data_dir.join("undo.json"), None, ctx.lang);
         let e = create_restore_point(&ctx, &mut s).unwrap_err();
         assert!(e.to_string().contains("service cannot be started"));
     }

@@ -1,4 +1,5 @@
 use std::sync::Mutex;
+use zclick_i18n::Lang;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Output {
@@ -78,7 +79,10 @@ pub fn ps(ctx: &crate::ctx::Ctx, script: &str) -> anyhow::Result<Output> {
 pub fn ps_ok(ctx: &crate::ctx::Ctx, script: &str) -> anyhow::Result<String> {
     let o = ps(ctx, script)?;
     if o.code != 0 {
-        anyhow::bail!("{}", first_line(&o.stderr).unwrap_or("PowerShell فشل"));
+        match first_line(&o.stderr) {
+            Some(line) => anyhow::bail!("{line}"),
+            None => anyhow::bail!(ctx.t("err.powershell_failed")),
+        }
     }
     Ok(o.stdout)
 }
@@ -93,7 +97,14 @@ pub fn run_ok(ctx: &crate::ctx::Ctx, program: &str, args: &[&str]) -> anyhow::Re
     let o = ctx.run.run(program, &a)?;
     if o.code != 0 {
         let msg = first_line(&o.stderr).or(first_line(&o.stdout)).unwrap_or("").to_string();
-        anyhow::bail!("{} (رمز {}) {}", joined(program, &a), o.code, msg);
+        anyhow::bail!(ctx.tf(
+            "err.command_failed",
+            &[
+                ("command", &joined(program, &a)),
+                ("code", &o.code.to_string()),
+                ("message", &msg)
+            ]
+        ));
     }
     Ok(o)
 }
@@ -158,8 +169,8 @@ impl Runner for DryRunner {
     }
 }
 
-/// Real process runner (no console window).
-pub struct RealRunner;
+/// Real process runner (no console window). The language is used for its own errors.
+pub struct RealRunner(pub Lang);
 
 fn looks_utf16le(bytes: &[u8]) -> bool {
     let b = bytes.strip_prefix(&[0xFF, 0xFE]).unwrap_or(bytes);
@@ -172,7 +183,12 @@ fn looks_utf16le(bytes: &[u8]) -> bool {
 fn decode(bytes: &[u8]) -> String {
     if looks_utf16le(bytes) {
         let b = bytes.strip_prefix(&[0xFF, 0xFE]).unwrap_or(bytes);
-        let u: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let u: Vec<u16> = b
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
         return String::from_utf16_lossy(&u);
     }
     match std::str::from_utf8(bytes) {
@@ -202,7 +218,13 @@ impl Runner for RealRunner {
             .args(args)
             .creation_flags(CREATE_NO_WINDOW)
             .output()
-            .map_err(|e| anyhow::anyhow!("تعذّر تشغيل {program}: {e}"))?;
+            .map_err(|e| {
+                anyhow::anyhow!(zclick_i18n::tf(
+                    self.0,
+                    "err.cannot_start",
+                    &[("program", program), ("error", &e.to_string())]
+                ))
+            })?;
         Ok(Output {
             code: o.status.code().unwrap_or(-1),
             stdout: decode(&o.stdout),

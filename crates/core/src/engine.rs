@@ -9,13 +9,14 @@ use std::collections::BTreeMap;
 pub enum Status {
     Ok,
     Skipped(String),
+    Cancelled,
     Failed(String),
 }
 
 #[derive(Serialize, Clone, Debug)]
 pub struct ItemResult {
     pub id: String,
-    pub title_ar: String,
+    pub title: String,
     pub status: Status,
     pub needs: Needs,
     pub notes: Vec<String>,
@@ -27,9 +28,6 @@ pub struct RunReport {
     pub warnings: Vec<String>,
     pub needs: Needs,
 }
-
-pub const UNSUPPORTED: &str = "غير مدعوم على هذا الإصدار من ويندوز";
-pub const CANCELLED: &str = "أُلغي";
 
 /// Like `apply_selected`, but checks `cancelled` before each item and skips the rest once it is true.
 pub fn apply_selected_with_cancel(
@@ -55,11 +53,11 @@ pub fn undo_all_with_cancel(
         .entries
         .iter()
         .rev()
-        .map(|e| (e.tweak_id.clone(), e.title_ar.clone()))
+        .map(|e| (e.tweak_id.clone(), e.title.render(ctx.lang)))
         .collect();
     for (id, title) in order {
         let status = if cancelled() {
-            Status::Skipped(CANCELLED.into())
+            Status::Cancelled
         } else {
             match undo_one(ctx, store, &id) {
                 Ok(()) => Status::Ok,
@@ -68,7 +66,7 @@ pub fn undo_all_with_cancel(
         };
         let item = ItemResult {
             id,
-            title_ar: title,
+            title,
             status,
             needs: Needs::None,
             notes: vec![],
@@ -102,24 +100,24 @@ fn run(
     let mut report = RunReport::default();
     let empty = Params::new();
     // Without a place to keep undo data nothing may change.
-    let mut halted: Option<String> = store.is_readonly().then(|| "لم يُطبَّق: ملف التراجع غير متاح".to_string());
+    let mut halted: Option<Status> = store.is_readonly().then(|| Status::Skipped(ctx.t("skip.store_unavailable")));
     for id in selected {
         let Some(t) = tweaks.iter().find(|t| &t.info().id == id) else {
-            report.warnings.push(format!("أداة غير معروفة: {id}"));
+            report.warnings.push(ctx.tf("warn.unknown_tweak", &[("id", id)]));
             continue;
         };
         let info = t.info();
         let mut out = Applied::default();
         // Cancel takes effect between items: a tweak is never stopped halfway.
         if halted.is_none() && cancelled() {
-            ctx.log("أُلغي التنفيذ بطلب المستخدم");
-            halted = Some(CANCELLED.into());
+            ctx.log("run cancelled by the user");
+            halted = Some(Status::Cancelled);
         }
-        if let Some(reason) = &halted {
+        if let Some(status) = &halted {
             let item = ItemResult {
                 id: id.clone(),
-                title_ar: info.title_ar.clone(),
-                status: Status::Skipped(reason.clone()),
+                title: info.title.render(ctx.lang),
+                status: status.clone(),
                 needs: info.needs,
                 notes: vec![],
             };
@@ -128,10 +126,10 @@ fn run(
             continue;
         }
         let mut status = if info.min_build.is_some_and(|b| ctx.os_build < b) {
-            Status::Skipped(UNSUPPORTED.into())
+            Status::Skipped(ctx.t("skip.unsupported"))
         } else {
             let p = params.get(id).unwrap_or(&empty);
-            ctx.log(&format!("== تطبيق {id}"));
+            ctx.log(&format!("== apply {id}"));
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.apply(ctx, p, &mut out)));
             match res {
                 Ok(Ok(())) => match out.skipped.take() {
@@ -139,15 +137,15 @@ fn run(
                     None => Status::Ok,
                 },
                 Ok(Err(e)) => Status::Failed(format!("{e:#}")),
-                Err(_) => Status::Failed("خطأ داخلي غير متوقع".into()),
+                Err(_) => Status::Failed(ctx.t("err.internal")),
             }
         };
         if !out.undo.is_empty() {
-            store.merge(id, &info.title_ar, std::mem::take(&mut out.undo));
+            store.merge(id, &info.title, std::mem::take(&mut out.undo));
             if let Err(e) = store.save() {
-                ctx.log(&format!("تعذّر حفظ ملف التراجع: {e:#}"));
-                status = Status::Failed(format!("طُبِّق لكن تعذّر حفظ بيانات التراجع ({e}). أُوقف التنفيذ."));
-                halted = Some("أُوقف التنفيذ: تعذّر حفظ بيانات التراجع".into());
+                ctx.log(&format!("saving undo data failed: {e:#}"));
+                status = Status::Failed(ctx.tf("err.undo_not_saved", &[("error", &e.to_string())]));
+                halted = Some(Status::Skipped(ctx.t("skip.halted_undo_save")));
             }
         }
         if status == Status::Ok {
@@ -156,7 +154,7 @@ fn run(
         ctx.log(&format!("   {id}: {status:?} {:?}", out.notes));
         let item = ItemResult {
             id: id.clone(),
-            title_ar: info.title_ar.clone(),
+            title: info.title.render(ctx.lang),
             status,
             needs: info.needs,
             notes: out.notes,
@@ -169,17 +167,21 @@ fn run(
 
 pub fn undo_one(ctx: &Ctx, store: &mut UndoStore, tweak_id: &str) -> anyhow::Result<()> {
     let Some(mut entry) = store.take(tweak_id) else {
-        anyhow::bail!("لا توجد بيانات تراجع لهذه الأداة");
+        anyhow::bail!(ctx.t("err.no_undo_data"));
     };
-    ctx.log(&format!("== تراجع {tweak_id}"));
+    ctx.log(&format!("== undo {tweak_id}"));
     let failed = replay(ctx, &entry.records);
     let result = if failed.is_empty() {
         Ok(())
     } else {
-        let msg = failed.iter().map(|(_, e)| format!("{e:#}")).collect::<Vec<_>>().join("؛ ");
+        let msg = failed
+            .iter()
+            .map(|(_, e)| format!("{e:#}"))
+            .collect::<Vec<_>>()
+            .join(&ctx.t("list.sep_strong"));
         entry.records = failed.into_iter().rev().map(|(r, _)| r).collect();
         store.entries.push(entry);
-        Err(anyhow::anyhow!("فشل جزء من التراجع: {msg}"))
+        Err(anyhow::anyhow!(ctx.tf("err.undo_partial", &[("details", &msg)])))
     };
     store.save()?;
     result
@@ -197,10 +199,11 @@ mod tests {
     use crate::runner::Output;
     use crate::tweak::{dw, RegTweak, Section, Target, TweakInfo};
     use crate::undo::UndoRecord;
+    use zclick_i18n::Lang;
 
     fn reg_t(id: &'static str, needs: Needs) -> Box<dyn Tweak> {
         Box::new(RegTweak {
-            info: TweakInfo::new(id, Section::Appearance, id, "", needs),
+            info: TweakInfo::new(id, Section::Appearance, needs),
             values: vec![dw(Target::Machine, "SOFTWARE\\T", id, 0)],
         })
     }
@@ -208,7 +211,7 @@ mod tests {
     struct Bad;
     impl Tweak for Bad {
         fn info(&self) -> TweakInfo {
-            TweakInfo::new("bad", Section::Privacy, "bad", "", Needs::Reboot)
+            TweakInfo::new("bad", Section::Privacy, Needs::Reboot)
         }
         fn apply(&self, _ctx: &Ctx, _p: &Params, out: &mut Applied) -> anyhow::Result<()> {
             out.undo.push(UndoRecord::cmd("undo-bad", &[]));
@@ -219,7 +222,7 @@ mod tests {
     struct Panics;
     impl Tweak for Panics {
         fn info(&self) -> TweakInfo {
-            TweakInfo::new("panics", Section::Privacy, "panics", "", Needs::None)
+            TweakInfo::new("panics", Section::Privacy, Needs::None)
         }
         fn apply(&self, _ctx: &Ctx, _p: &Params, _out: &mut Applied) -> anyhow::Result<()> {
             panic!("oops")
@@ -229,7 +232,7 @@ mod tests {
     struct Cmd;
     impl Tweak for Cmd {
         fn info(&self) -> TweakInfo {
-            TweakInfo::new("cmd", Section::Privacy, "cmd", "", Needs::None)
+            TweakInfo::new("cmd", Section::Privacy, Needs::None)
         }
         fn apply(&self, _ctx: &Ctx, _p: &Params, out: &mut Applied) -> anyhow::Result<()> {
             out.undo.push(UndoRecord::cmd("ok-undo", &[]));
@@ -239,7 +242,7 @@ mod tests {
     }
 
     fn store(ctx: &Ctx) -> UndoStore {
-        UndoStore::empty(&ctx.data_dir.join("undo.json"), None)
+        UndoStore::empty(&ctx.data_dir.join("undo.json"), None, ctx.lang)
     }
 
     fn ids(v: &[&str]) -> Vec<String> {
@@ -329,12 +332,12 @@ mod tests {
         let (mut ctx, f) = fake();
         ctx.os_build = 19045;
         let tw: Vec<Box<dyn Tweak>> = vec![Box::new(RegTweak {
-            info: TweakInfo::new("w11", Section::Appearance, "w11", "", Needs::None).min_build(22000),
+            info: TweakInfo::new("w11", Section::Appearance, Needs::None).min_build(22000),
             values: vec![dw(Target::Machine, "SOFTWARE\\T", "w11", 0)],
         })];
         let mut s = store(&ctx);
         let r = apply_selected(&ctx, &tw, &ids(&["w11"]), &BTreeMap::new(), &mut s, &mut |_| {});
-        assert_eq!(r.items[0].status, Status::Skipped(UNSUPPORTED.into()));
+        assert_eq!(r.items[0].status, Status::Skipped(ctx.t("skip.unsupported")));
         assert_eq!(f.reg.get(&KeyPath::hklm("SOFTWARE\\T"), "w11").unwrap(), None);
     }
 
@@ -352,7 +355,7 @@ mod tests {
         let (ctx, f) = fake();
         let blocker = ctx.data_dir.parent().unwrap().join("blocker");
         std::fs::write(&blocker, "file").unwrap();
-        let mut s = UndoStore::empty(&blocker.join("undo.json"), None);
+        let mut s = UndoStore::empty(&blocker.join("undo.json"), None, ctx.lang);
         let tw = vec![reg_t("a", Needs::None), reg_t("b", Needs::None)];
         let r = apply_selected(&ctx, &tw, &ids(&["a", "b"]), &BTreeMap::new(), &mut s, &mut |_| {});
         // a's change was made but its undo could not be saved: the run stops right there
@@ -370,7 +373,7 @@ mod tests {
         std::fs::create_dir_all(&ctx.data_dir).unwrap();
         std::fs::write(&p, "[]").unwrap();
         let _lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
-        let (mut s, _w) = UndoStore::load(&p, None);
+        let (mut s, _w) = UndoStore::load(&p, None, ctx.lang);
         let tw = vec![reg_t("a", Needs::None)];
         let r = apply_selected(&ctx, &tw, &ids(&["a"]), &BTreeMap::new(), &mut s, &mut |_| {});
         assert!(matches!(r.items[0].status, Status::Skipped(_)));
@@ -383,10 +386,10 @@ mod tests {
         let (ctx, f) = fake();
         let tw: Vec<Box<dyn Tweak>> = vec![Box::new(Cmd)];
         let p = ctx.data_dir.join("undo.json");
-        let mut s = UndoStore::empty(&p, None);
+        let mut s = UndoStore::empty(&p, None, ctx.lang);
         apply_selected(&ctx, &tw, &ids(&["cmd"]), &BTreeMap::new(), &mut s, &mut |_| {});
         let _lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
-        let (mut ro, _) = UndoStore::load(&p, None);
+        let (mut ro, _) = UndoStore::load(&p, None, ctx.lang);
         f.run.calls.lock().unwrap().clear();
         assert!(undo_one(&ctx, &mut ro, "cmd").is_err());
         assert!(f.run.lines().is_empty());
@@ -412,8 +415,8 @@ mod tests {
             &|| cancel.get(),
         );
         assert_eq!(r.items[0].status, Status::Ok);
-        assert_eq!(r.items[1].status, Status::Skipped(CANCELLED.into()));
-        assert_eq!(r.items[2].status, Status::Skipped(CANCELLED.into()));
+        assert_eq!(r.items[1].status, Status::Cancelled);
+        assert_eq!(r.items[2].status, Status::Cancelled);
         assert_eq!(f.reg.get(&KeyPath::hklm("SOFTWARE\\T"), "b").unwrap(), None);
         assert!(s.get("a").is_some());
     }
@@ -425,8 +428,21 @@ mod tests {
         let mut s = store(&ctx);
         apply_selected(&ctx, &tw, &ids(&["a", "b"]), &BTreeMap::new(), &mut s, &mut |_| {});
         let r = undo_all_with_cancel(&ctx, &mut s, &mut |_| {}, &|| true);
-        assert!(r.items.iter().all(|i| i.status == Status::Skipped(CANCELLED.into())));
+        assert!(r.items.iter().all(|i| i.status == Status::Cancelled));
         assert_eq!(s.entries.len(), 2);
+    }
+
+    #[test]
+    fn undo_titles_follow_current_language() {
+        let (mut ctx, _f) = fake();
+        let tw = vec![reg_t("look.dark", Needs::None)];
+        let mut s = store(&ctx);
+        let r = apply_selected(&ctx, &tw, &ids(&["look.dark"]), &BTreeMap::new(), &mut s, &mut |_| {});
+        assert_eq!(r.items[0].title, zclick_i18n::t(Lang::Ar, "tweak.look.dark.title"));
+        ctx.lang = Lang::En;
+        let r = undo_all(&ctx, &mut s, &mut |_| {});
+        assert_eq!(r.items[0].title, zclick_i18n::t(Lang::En, "tweak.look.dark.title"));
+        assert_ne!(r.items[0].title, zclick_i18n::t(Lang::Ar, "tweak.look.dark.title"));
     }
 
     #[test]

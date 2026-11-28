@@ -1,62 +1,31 @@
+//! Look and feel: theme, File Explorer and taskbar.
+
 use super::ADV;
 use crate::tweak::{dw, reg_tweak, sz, Needs, Section, Target::*, Tweak, TweakInfo};
 
 const S: Section = Section::Appearance;
 
 pub fn tweaks() -> Vec<Box<dyn Tweak>> {
+    const PERSONALIZE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
     vec![
         reg_tweak(
-            TweakInfo::new(
-                "look.dark",
-                S,
-                "الوضع الداكن",
-                "يجعل ويندوز والتطبيقات باللون الداكن.",
-                Needs::None,
-            ),
+            TweakInfo::new("look.dark", S, Needs::None),
             vec![
-                dw(
-                    AllUsers,
-                    "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                    "AppsUseLightTheme",
-                    0,
-                ),
-                dw(
-                    AllUsers,
-                    "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                    "SystemUsesLightTheme",
-                    0,
-                ),
+                dw(AllUsers, PERSONALIZE, "AppsUseLightTheme", 0),
+                dw(AllUsers, PERSONALIZE, "SystemUsesLightTheme", 0),
             ],
         ),
         reg_tweak(
-            TweakInfo::new(
-                "look.extensions",
-                S,
-                "إظهار امتدادات الملفات",
-                "يظهر نوع الملف في اسمه، مثل .exe و.pdf.",
-                Needs::None,
-            ),
+            TweakInfo::new("look.extensions", S, Needs::None),
             vec![dw(AllUsers, ADV, "HideFileExt", 0)],
         ),
         reg_tweak(
-            TweakInfo::new(
-                "look.hidden",
-                S,
-                "إظهار الملفات المخفية",
-                "يظهر الملفات والمجلدات المخفية في المستكشف.",
-                Needs::None,
-            ),
+            TweakInfo::new("look.hidden", S, Needs::None),
             vec![dw(AllUsers, ADV, "Hidden", 1)],
         ),
+        // An empty InprocServer32 for this CLSID makes Explorer fall back to the classic context menu.
         reg_tweak(
-            TweakInfo::new(
-                "look.classic_menu",
-                S,
-                "قائمة النقر اليمين القديمة",
-                "يرجع قائمة النقر اليمين الكاملة بدل قائمة ويندوز 11 المختصرة.",
-                Needs::Logoff,
-            )
-            .min_build(22000),
+            TweakInfo::new("look.classic_menu", S, Needs::Logoff).min_build(22000),
             vec![sz(
                 AllUsers,
                 "Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32",
@@ -65,24 +34,12 @@ pub fn tweaks() -> Vec<Box<dyn Tweak>> {
             )],
         ),
         reg_tweak(
-            TweakInfo::new(
-                "look.taskbar_left",
-                S,
-                "محاذاة شريط المهام لليسار",
-                "ينقل زر ابدأ والأيقونات إلى طرف الشاشة.",
-                Needs::None,
-            )
-            .min_build(22000),
+            TweakInfo::new("look.taskbar_left", S, Needs::None).min_build(22000),
             vec![dw(AllUsers, ADV, "TaskbarAl", 0)],
         ),
+        // Policy keys: the per-user TaskbarDa value is write-protected on current Windows 11 builds.
         reg_tweak(
-            TweakInfo::new(
-                "look.hide_widgets",
-                S,
-                "إخفاء الأدوات (Widgets)",
-                "يزيل زر الأخبار والطقس من شريط المهام.",
-                Needs::Logoff,
-            ),
+            TweakInfo::new("look.hide_widgets", S, Needs::Logoff),
             vec![
                 dw(Machine, "SOFTWARE\\Policies\\Microsoft\\Dsh", "AllowNewsAndInterests", 0),
                 dw(
@@ -94,23 +51,11 @@ pub fn tweaks() -> Vec<Box<dyn Tweak>> {
             ],
         ),
         reg_tweak(
-            TweakInfo::new(
-                "look.hide_taskview",
-                S,
-                "إخفاء زر عرض المهام",
-                "يزيل زر عرض المهام من شريط المهام.",
-                Needs::None,
-            ),
+            TweakInfo::new("look.hide_taskview", S, Needs::None),
             vec![dw(AllUsers, ADV, "ShowTaskViewButton", 0)],
         ),
         reg_tweak(
-            TweakInfo::new(
-                "look.hide_search",
-                S,
-                "إخفاء مربع البحث",
-                "يزيل مربع البحث من شريط المهام، ويبقى البحث من زر ابدأ.",
-                Needs::None,
-            ),
+            TweakInfo::new("look.hide_search", S, Needs::None),
             vec![dw(
                 AllUsers,
                 "Software\\Microsoft\\Windows\\CurrentVersion\\Search",
@@ -119,23 +64,11 @@ pub fn tweaks() -> Vec<Box<dyn Tweak>> {
             )],
         ),
         reg_tweak(
-            TweakInfo::new(
-                "look.explorer_thispc",
-                S,
-                "فتح المستكشف على \"هذا الكمبيوتر\"",
-                "يفتح مستكشف الملفات على الأقراص مباشرة.",
-                Needs::None,
-            ),
+            TweakInfo::new("look.explorer_thispc", S, Needs::None),
             vec![dw(AllUsers, ADV, "LaunchTo", 1)],
         ),
         reg_tweak(
-            TweakInfo::new(
-                "look.desktop_thispc",
-                S,
-                "أيقونة \"هذا الكمبيوتر\" على سطح المكتب",
-                "يضع أيقونة هذا الكمبيوتر على سطح المكتب.",
-                Needs::Logoff,
-            ),
+            TweakInfo::new("look.desktop_thispc", S, Needs::Logoff),
             vec![dw(
                 AllUsers,
                 "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel",

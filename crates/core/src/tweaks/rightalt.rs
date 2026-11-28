@@ -13,7 +13,7 @@ const RALT: u16 = 0xE038;
 
 /// Adds the Right Alt → Left Alt entry to an existing Scancode Map, keeping every other remap.
 /// `Ok(None)` = already present. A different remap of Right Alt is replaced.
-pub fn merge_scancode_map(existing: Option<&[u8]>) -> Result<Option<Vec<u8>>, String> {
+pub fn merge_scancode_map(existing: Option<&[u8]>) -> Result<Option<Vec<u8>>, &'static str> {
     let (header, mut entries) = match existing.filter(|b| !b.is_empty()) {
         None => (vec![0u8; 8], vec![]),
         Some(b) => {
@@ -36,14 +36,15 @@ pub fn merge_scancode_map(existing: Option<&[u8]>) -> Result<Option<Vec<u8>>, St
 }
 
 /// Header (version + flags) and the mapping entries, without the null terminator.
-fn parse(b: &[u8]) -> Result<(Vec<u8>, Vec<u32>), String> {
+/// The error is a catalog key.
+fn parse(b: &[u8]) -> Result<(Vec<u8>, Vec<u32>), &'static str> {
     let word = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
     if b.len() < 16 {
-        return Err("قصيرة جداً".into());
+        return Err("err.scancode_short");
     }
     let count = word(8) as usize;
     if count == 0 || b.len() != 12 + 4 * count || word(b.len() - 4) != 0 {
-        return Err("عدد المدخلات لا يطابق حجمها".into());
+        return Err("err.scancode_count");
     }
     Ok((b[..8].to_vec(), (0..count - 1).map(|i| word(12 + 4 * i)).collect()))
 }
@@ -52,7 +53,7 @@ fn current(ctx: &Ctx) -> anyhow::Result<Option<Vec<u8>>> {
     match ctx.reg.get(&ctx.key(&RegLoc::machine(KEY))?, VALUE)? {
         None => Ok(None),
         Some(RegData::Binary(b)) => Ok(Some(b)),
-        Some(_) => anyhow::bail!("قيمة Scancode Map الحالية من نوع غير متوقع، لم يُغيَّر شيء"),
+        Some(_) => anyhow::bail!(ctx.t("err.scancode_type")),
     }
 }
 
@@ -60,20 +61,14 @@ pub struct RightAltFix;
 
 impl Tweak for RightAltFix {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            "lang.right_alt_fix",
-            Section::Language,
-            "إصلاح Alt+Shift من الجهة اليمنى",
-            "منذ تحديث ويندوز KB5070311 صار Alt+Shift من الجهة اليمنى يحوّل للعربية فقط. هذا الإصلاح يجعل Alt الأيمن يعمل مثل الأيسر فيبدّل بين اللغتين. يحتاج إعادة تشغيل.",
-            Needs::Reboot,
-        )
+        TweakInfo::new("lang.right_alt_fix", Section::Language, Needs::Reboot)
     }
     fn apply(&self, ctx: &Ctx, _p: &Params, out: &mut Applied) -> anyhow::Result<()> {
         let existing = current(ctx)?;
         match merge_scancode_map(existing.as_deref()) {
-            Ok(None) => out.skipped = Some("مطبّق مسبقاً".into()),
+            Ok(None) => out.skipped = Some(ctx.t("skip.already_applied")),
             Ok(Some(map)) => set_value(ctx, &RegLoc::machine(KEY), VALUE, RegData::Binary(map), &mut out.undo)?,
-            Err(e) => anyhow::bail!("قيمة Scancode Map الحالية غير صالحة ({e})، لم يُغيَّر شيء"),
+            Err(e) => anyhow::bail!(ctx.tf("err.scancode_invalid", &[("error", ctx.t(e).as_str())])),
         }
         Ok(())
     }

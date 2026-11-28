@@ -1,4 +1,4 @@
-﻿//! Arabic and English text catalogs for 3zClick.
+//! Arabic and English text catalogs for 3zClick.
 //!
 //! Every user-visible string lives in `locales/<lang>.json` as a flat `key -> text` map.
 //! Placeholders are written as `{name}` and filled with [`tf`].
@@ -63,14 +63,21 @@ pub fn catalog(lang: Lang) -> &'static Map<String, Value> {
     }
 }
 
+/// The text for `key`, if the catalog has it.
+pub fn lookup(lang: Lang, key: &str) -> Option<&'static str> {
+    catalog(lang).get(key).and_then(Value::as_str)
+}
+
 /// The text for `key`, or the key itself when it is missing.
 pub fn t(lang: Lang, key: &str) -> String {
-    catalog(lang).get(key).and_then(Value::as_str).unwrap_or(key).to_string()
+    lookup(lang, key).unwrap_or(key).to_string()
 }
 
 /// [`t`] with `{name}` placeholders replaced by `args`.
 pub fn tf(lang: Lang, key: &str, args: &[(&str, &str)]) -> String {
-    args.iter().fold(t(lang, key), |text, (name, value)| text.replace(&format!("{{{name}}}"), value))
+    args.iter().fold(t(lang, key), |text, (name, value)| {
+        text.replace(&format!("{{{name}}}"), value)
+    })
 }
 
 #[cfg(test)]
@@ -94,8 +101,16 @@ mod tests {
         let ar: BTreeSet<&String> = catalog(Lang::Ar).keys().collect();
         let en: BTreeSet<&String> = catalog(Lang::En).keys().collect();
         assert!(!ar.is_empty());
-        assert_eq!(ar.difference(&en).collect::<Vec<_>>(), Vec::<&&String>::new(), "missing in en");
-        assert_eq!(en.difference(&ar).collect::<Vec<_>>(), Vec::<&&String>::new(), "missing in ar");
+        assert_eq!(
+            ar.difference(&en).collect::<Vec<_>>(),
+            Vec::<&&String>::new(),
+            "missing in en"
+        );
+        assert_eq!(
+            en.difference(&ar).collect::<Vec<_>>(),
+            Vec::<&&String>::new(),
+            "missing in ar"
+        );
     }
 
     #[test]
@@ -117,8 +132,8 @@ mod tests {
 
     #[test]
     fn tf_replaces_named_args() {
-        assert_eq!(tf(Lang::En, "test.greeting", &[("name", "Sara")]), "Hello Sara");
-        assert_eq!(tf(Lang::Ar, "test.greeting", &[("name", "سارة")]), "مرحباً سارة");
+        assert_eq!(tf(Lang::En, "app.install.title", &[("name", "VLC")]), "Install VLC");
+        assert_eq!(tf(Lang::Ar, "app.install.title", &[("name", "VLC")]), "تثبيت VLC");
     }
 
     #[test]

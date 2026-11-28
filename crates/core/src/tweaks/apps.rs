@@ -1,18 +1,19 @@
 use crate::ctx::Ctx;
 use crate::runner::{first_line, ps};
-use crate::tweak::{Applied, Needs, Params, Section, Tweak, TweakInfo};
+use crate::tweak::{Applied, Needs, Params, Section, Text, Tweak, TweakInfo};
 use crate::undo::UndoRecord;
 use serde::Deserialize;
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use zclick_i18n::{t, tf, Lang};
 
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 pub struct AppEntry {
     pub id: String,
     pub name: String,
-    /// "winget", "msstore", or "local" (installer file on the USB).
+    /// "winget", "msstore", or "local" (an installer file in the tool folder).
     pub source: String,
     /// For "local": path relative to the tool folder.
     #[serde(default)]
@@ -46,8 +47,6 @@ pub struct AppTweak {
     pub online: OnlineCheck,
 }
 
-pub const NO_INTERNET: &str = "لا يوجد اتصال بالإنترنت";
-
 fn winget(ctx: &Ctx, args: &[&str]) -> anyhow::Result<crate::runner::Output> {
     ctx.run.run("winget", &args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
 }
@@ -64,14 +63,19 @@ fn ensure_winget(ctx: &Ctx) -> anyhow::Result<()> {
     if winget(ctx, &["--version"]).map(|o| o.code == 0).unwrap_or(false) {
         return Ok(());
     }
-    anyhow::bail!("winget غير موجود. ثبّت App Installer من Microsoft Store ثم أعد المحاولة")
+    anyhow::bail!(ctx.t("err.winget_missing"))
+}
+
+fn install_failed(ctx: &Ctx, code: i32, message: &str) -> String {
+    let text = ctx.tf("err.install_failed", &[("code", &code.to_string()), ("message", message)]);
+    text.trim_end().to_string()
 }
 
 impl AppTweak {
     fn apply_store(&self, ctx: &Ctx, out: &mut Applied) -> anyhow::Result<()> {
         let (id, src) = (self.app.id.as_str(), self.app.source.as_str());
         if !(self.online)() {
-            anyhow::bail!(NO_INTERNET);
+            anyhow::bail!(ctx.t("err.no_internet"));
         }
         ensure_winget(ctx)?;
         if winget(
@@ -90,7 +94,7 @@ impl AppTweak {
         .code
             == 0
         {
-            out.skipped = Some("مثبّت مسبقاً".into());
+            out.skipped = Some(ctx.t("skip.already_installed"));
             return Ok(());
         }
         let mut args = vec![
@@ -116,11 +120,11 @@ impl AppTweak {
         args.truncate(args.len() - 2);
         let o = winget(ctx, &args)?;
         if o.code == 0 {
-            out.notes.push("ثُبّت للحساب الحالي فقط".into());
+            out.notes.push(ctx.t("note.installed_for_current_user"));
             return Ok(());
         }
         out.undo.pop();
-        anyhow::bail!("فشل التثبيت (رمز {}) {}", o.code, first_line(&o.stdout).unwrap_or(""))
+        anyhow::bail!(install_failed(ctx, o.code, first_line(&o.stdout).unwrap_or("")))
     }
 
     fn apply_local(&self, ctx: &Ctx, out: &mut Applied) -> anyhow::Result<()> {
@@ -138,13 +142,13 @@ impl AppTweak {
         .map(|o| o.code == 0)
         .unwrap_or(false)
         {
-            out.skipped = Some("مثبّت مسبقاً".into());
+            out.skipped = Some(ctx.t("skip.already_installed"));
             return Ok(());
         }
         let rel = self.app.file.clone().unwrap_or_default();
         let path = ctx.base_dir.join(&rel);
         if rel.is_empty() || !path.is_file() {
-            anyhow::bail!("ضع ملف تثبيت {name} في {rel} داخل مجلد الأداة");
+            anyhow::bail!(ctx.tf("err.local_installer_missing", &[("name", name), ("path", &rel)]));
         }
         out.undo.push(UndoRecord::cmd(
             "winget",
@@ -160,12 +164,12 @@ impl AppTweak {
         match o.code {
             0 => Ok(()),
             3010 => {
-                out.notes.push("يحتاج إعادة تشغيل لإكمال التثبيت".into());
+                out.notes.push(ctx.t("note.restart_to_finish_install"));
                 Ok(())
             }
             c => {
                 out.undo.pop();
-                anyhow::bail!("فشل التثبيت (رمز {c})")
+                anyhow::bail!(install_failed(ctx, c, ""))
             }
         }
     }
@@ -173,16 +177,15 @@ impl AppTweak {
 
 impl Tweak for AppTweak {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            &format!("app.{}", self.app.id),
-            Section::Apps,
-            &format!("تثبيت {}", self.app.name),
-            &match self.app.source.as_str() {
-                "msstore" => format!("يثبّت {} من Microsoft Store.", self.app.name),
-                "local" => format!("يثبّت {} من ملف التثبيت الموجود في الفلاش.", self.app.name),
-                _ => format!("يثبّت {} عبر winget.", self.app.name),
-            },
-            Needs::None,
+        let source = match self.app.source.as_str() {
+            "msstore" => "msstore",
+            "local" => "local",
+            _ => "winget",
+        };
+        let name = self.app.name.as_str();
+        TweakInfo::new(&format!("app.{}", self.app.id), Section::Apps, Needs::None).texts(
+            Text::new("app.install.title").with("name", name),
+            Text::new(format!("app.install.desc.{source}")).with("name", name),
         )
     }
     fn apply(&self, ctx: &Ctx, _p: &Params, out: &mut Applied) -> anyhow::Result<()> {
@@ -194,14 +197,15 @@ impl Tweak for AppTweak {
     }
 }
 
-pub fn load_apps(base: &Path) -> Result<Vec<AppEntry>, String> {
+/// The app list in `config/apps.json`; the error is a warning in `lang`.
+pub fn load_apps(base: &Path, lang: Lang) -> Result<Vec<AppEntry>, String> {
     let p = base.join("config").join("apps.json");
-    let text = std::fs::read_to_string(&p).map_err(|_| "ملف config\\apps.json غير موجود، لن تظهر قائمة البرامج".to_string())?;
-    serde_json::from_str(&text).map_err(|e| format!("ملف apps.json غير صالح: {e}"))
+    let text = std::fs::read_to_string(&p).map_err(|_| t(lang, "warn.apps_json_missing"))?;
+    serde_json::from_str(&text).map_err(|e| tf(lang, "warn.apps_json_invalid", &[("error", &e.to_string())]))
 }
 
-pub fn app_tweaks_with(base: &Path, online: OnlineCheck) -> (Vec<Box<dyn Tweak>>, Option<String>) {
-    match load_apps(base) {
+pub fn app_tweaks_with(base: &Path, online: OnlineCheck, lang: Lang) -> (Vec<Box<dyn Tweak>>, Option<String>) {
+    match load_apps(base, lang) {
         Ok(list) => (
             list.into_iter()
                 .map(|app| {
@@ -217,8 +221,8 @@ pub fn app_tweaks_with(base: &Path, online: OnlineCheck) -> (Vec<Box<dyn Tweak>>
     }
 }
 
-pub fn app_tweaks(base: &Path) -> (Vec<Box<dyn Tweak>>, Option<String>) {
-    app_tweaks_with(base, Arc::new(real_online))
+pub fn app_tweaks(base: &Path, lang: Lang) -> (Vec<Box<dyn Tweak>>, Option<String>) {
+    app_tweaks_with(base, Arc::new(real_online), lang)
 }
 
 #[cfg(test)]
@@ -254,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn local_msi_installs_offline_from_usb() {
+    fn local_msi_installs_offline_from_tool_folder() {
         let (ctx, f) = fake();
         f.run.on("winget list", Output::fail(1, ""));
         let dir = ctx.base_dir.join("assets").join("installers");
@@ -289,7 +293,7 @@ mod tests {
     fn apps_fail_fast_offline() {
         let (ctx, f) = fake();
         let e = t(false).apply(&ctx, &Params::new(), &mut Applied::default()).unwrap_err();
-        assert_eq!(e.to_string(), NO_INTERNET);
+        assert_eq!(e.to_string(), ctx.t("err.no_internet"));
         assert!(f.run.lines().is_empty());
     }
 
@@ -299,7 +303,7 @@ mod tests {
         f.run.on("winget list", Output::ok("VLC media player VideoLAN.VLC 3.0"));
         let mut a = Applied::default();
         t(true).apply(&ctx, &Params::new(), &mut a).unwrap();
-        assert_eq!(a.skipped.as_deref(), Some("مثبّت مسبقاً"));
+        assert_eq!(a.skipped, Some(ctx.t("skip.already_installed")));
         assert!(!f.run.lines().iter().any(|l| l.starts_with("winget install")));
     }
 
@@ -342,7 +346,7 @@ mod tests {
             .on("--scope machine", Output::fail(-1978335216, "No applicable installer"));
         let mut a = Applied::default();
         t(true).apply(&ctx, &Params::new(), &mut a).unwrap();
-        assert_eq!(a.notes, vec!["ثُبّت للحساب الحالي فقط".to_string()]);
+        assert_eq!(a.notes, vec![ctx.t("note.installed_for_current_user")]);
         assert_eq!(f.run.lines().iter().filter(|l| l.starts_with("winget install")).count(), 2);
     }
 
@@ -352,7 +356,7 @@ mod tests {
         f.run.on("winget list", Output::fail(1, ""));
         f.run.on("winget install", Output::fail(5, "boom"));
         let e = t(true).apply(&ctx, &Params::new(), &mut Applied::default()).unwrap_err();
-        assert!(e.to_string().contains("فشل التثبيت (رمز 5)"));
+        assert_eq!(e.to_string(), install_failed(&ctx, 5, ""));
     }
 
     #[test]
@@ -360,7 +364,7 @@ mod tests {
         let (ctx, f) = fake();
         f.run.on("winget --version", Output::fail(1, ""));
         let e = t(true).apply(&ctx, &Params::new(), &mut Applied::default()).unwrap_err();
-        assert!(e.to_string().contains("winget غير موجود"));
+        assert_eq!(e.to_string(), ctx.t("err.winget_missing"));
         assert!(f
             .run
             .lines()
@@ -371,17 +375,19 @@ mod tests {
     #[test]
     fn broken_apps_json_warns() {
         let d = tempfile::tempdir().unwrap();
-        let (v, w) = app_tweaks_with(d.path(), Arc::new(|| true));
-        assert!(v.is_empty() && w.is_some());
+        let (v, w) = app_tweaks_with(d.path(), Arc::new(|| true), Lang::En);
+        assert!(v.is_empty());
+        assert_eq!(w.unwrap(), zclick_i18n::t(Lang::En, "warn.apps_json_missing"));
         std::fs::create_dir_all(d.path().join("config")).unwrap();
         std::fs::write(d.path().join("config").join("apps.json"), "[{]").unwrap();
-        assert!(app_tweaks_with(d.path(), Arc::new(|| true)).1.unwrap().contains("غير صالح"));
+        let w = app_tweaks_with(d.path(), Arc::new(|| true), Lang::En).1.unwrap();
+        assert!(w.starts_with("apps.json is not valid: "));
     }
 
     #[test]
     fn shipped_apps_json_loads() {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-        let list = load_apps(&base).unwrap();
+        let list = load_apps(&base, Lang::Ar).unwrap();
         assert_eq!(list.len(), 7);
         assert!(list.iter().any(|a| a.name == "WhatsApp" && a.source == "msstore"));
     }

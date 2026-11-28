@@ -10,4 +10,5 @@ publish = false
 
 [dependencies]
 zclick-core = { path = "../core" }
+zclick-i18n = { path = "../i18n" }
 serde_json = "1"

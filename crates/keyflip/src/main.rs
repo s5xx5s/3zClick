@@ -456,8 +456,10 @@ fn fix(word: Option<WordBuffer>, typed_in_arabic: bool) {
                 type_text(&fixed);
                 switch_to_lang(if typed_in_arabic { 0x0409 } else { 0x0401 });
             } else if matches!(sel, Selection::Unsupported) {
-                if let Some(t) = copy_selection() { replace_selection(&t) }
-            } 
+                if let Some(t) = copy_selection() {
+                    replace_selection(&t)
+                }
+            }
         }
     }
 }

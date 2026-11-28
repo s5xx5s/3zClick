@@ -33,7 +33,7 @@ fn webview2_installed() -> bool {
         .any(|k| matches!(r.get(k, "pv"), Ok(Some(RegData::Sz(v))) if !v.is_empty() && v != "0.0.0.0"))
 }
 
-/// Installs WebView2 from the USB if it is missing. Returns false when the app cannot start.
+/// Installs WebView2 from the tool folder if it is missing. Returns false when the app cannot start.
 fn ensure_webview2(base: &std::path::Path) -> bool {
     if webview2_installed() {
         return true;

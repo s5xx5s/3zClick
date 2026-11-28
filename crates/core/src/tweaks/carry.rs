@@ -48,7 +48,7 @@ pub fn existing_wifi(ctx: &Ctx) -> Vec<String> {
         .collect()
 }
 
-/// Saves this machine's Wi-Fi profiles (with passwords) to the USB. Returns how many files are there.
+/// Saves this machine's Wi-Fi profiles (with passwords) to the tool folder. Returns how many files are there.
 pub fn export_wifi(ctx: &Ctx) -> anyhow::Result<usize> {
     let dir = wifi_dir(&ctx.base_dir);
     std::fs::create_dir_all(&dir)?;
@@ -64,25 +64,20 @@ pub struct WifiImport;
 
 impl Tweak for WifiImport {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            "carry.wifi",
-            S,
-            "إضافة شبكات Wi-Fi من الفلاش",
-            "يضيف الشبكات المحفوظة في الفلاش لكل المستخدمين، فيتصل الجهاز بها تلقائياً.",
-            Needs::None,
-        )
+        TweakInfo::new("carry.wifi", S, Needs::None)
     }
     fn apply(&self, ctx: &Ctx, _p: &Params, out: &mut Applied) -> anyhow::Result<()> {
         let files = files_with_ext(&wifi_dir(&ctx.base_dir), &["xml"]);
         if files.is_empty() {
-            out.skipped = Some("لا توجد شبكات محفوظة في الفلاش".into());
+            out.skipped = Some(ctx.t("skip.no_wifi_files"));
             return Ok(());
         }
         let existing = existing_wifi(ctx);
         let mut added = 0;
         for f in files {
             let Some(name) = std::fs::read_to_string(&f).ok().and_then(|x| xml_name(&x)) else {
-                out.notes.push(format!("ملف غير صالح: {}", f.display()));
+                out.notes
+                    .push(ctx.tf("note.invalid_file", &[("path", &f.display().to_string())]));
                 continue;
             };
             if existing.contains(&name.to_lowercase()) {
@@ -103,9 +98,10 @@ impl Tweak for WifiImport {
             added += 1;
         }
         if added == 0 {
-            out.skipped = Some("كل الشبكات موجودة مسبقاً".into());
+            out.skipped = Some(ctx.t("skip.all_networks_exist"));
         } else {
-            out.notes.push(format!("أُضيفت {added} شبكة"));
+            out.notes
+                .push(ctx.tf("note.networks_added", &[("count", &added.to_string())]));
         }
         Ok(())
     }
@@ -115,18 +111,12 @@ pub struct Fonts;
 
 impl Tweak for Fonts {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            "carry.fonts",
-            S,
-            "تثبيت الخطوط من الفلاش",
-            "يثبّت كل الخطوط الموجودة في مجلد assets\\fonts لكل المستخدمين.",
-            Needs::None,
-        )
+        TweakInfo::new("carry.fonts", S, Needs::None)
     }
     fn apply(&self, ctx: &Ctx, _p: &Params, out: &mut Applied) -> anyhow::Result<()> {
         let src = files_with_ext(&ctx.base_dir.join("assets").join("fonts"), &["ttf", "otf", "ttc"]);
         if src.is_empty() {
-            out.skipped = Some("لا توجد خطوط في الفلاش".into());
+            out.skipped = Some(ctx.t("skip.no_fonts"));
             return Ok(());
         }
         let fonts_dir = ctx.paths.windows.join("Fonts");
@@ -165,12 +155,13 @@ impl Tweak for Fonts {
             added += 1;
         }
         if added == 0 {
-            out.skipped = Some("الخطوط مثبتة مسبقاً".into());
+            out.skipped = Some(ctx.t("skip.fonts_installed"));
         } else {
             if !ctx.dry_run {
                 ctx.native.font_change_broadcast();
             }
-            out.notes.push(format!("ثُبّت {added} خط"));
+            out.notes
+                .push(ctx.tf("note.fonts_installed", &[("count", &added.to_string())]));
         }
         Ok(())
     }
@@ -180,20 +171,14 @@ pub struct Wallpaper;
 
 impl Tweak for Wallpaper {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            "carry.wallpaper",
-            S,
-            "وضع الخلفية من الفلاش",
-            "يضع أول صورة في مجلد assets\\wallpaper خلفيةً لكل المستخدمين.",
-            Needs::None,
-        )
+        TweakInfo::new("carry.wallpaper", S, Needs::None)
     }
     fn apply(&self, ctx: &Ctx, _p: &Params, out: &mut Applied) -> anyhow::Result<()> {
         let Some(img) = files_with_ext(&ctx.base_dir.join("assets").join("wallpaper"), &["jpg", "jpeg", "png", "bmp"])
             .into_iter()
             .next()
         else {
-            out.skipped = Some("لا توجد صورة في مجلد الخلفية".into());
+            out.skipped = Some(ctx.t("skip.no_wallpaper"));
             return Ok(());
         };
         let ext = img.extension().unwrap().to_string_lossy().to_lowercase();
@@ -239,24 +224,17 @@ pub struct Rename;
 
 impl Tweak for Rename {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            "carry.rename",
-            S,
-            "تغيير اسم الجهاز",
-            "يغيّر اسم الجهاز كما يظهر في الشبكة. يحتاج إعادة تشغيل.",
-            Needs::Reboot,
-        )
-        .param(ParamSpec::text("name", "الاسم الجديد", ""))
+        TweakInfo::new("carry.rename", S, Needs::Reboot).param(ParamSpec::text("name", ""))
     }
     fn apply(&self, ctx: &Ctx, p: &Params, out: &mut Applied) -> anyhow::Result<()> {
         let info = self.info();
         let want = param(&info, p, "name").trim().to_string();
         if want.is_empty() || want.eq_ignore_ascii_case(&ctx.computer_name) {
-            out.skipped = Some("الاسم مطابق للاسم الحالي".into());
+            out.skipped = Some(ctx.t("skip.same_pc_name"));
             return Ok(());
         }
         if !valid_pc_name(&want) {
-            anyhow::bail!("اسم غير صالح: استخدم حروفاً إنجليزية وأرقاماً و- فقط، بحد أقصى 15 حرفاً");
+            anyhow::bail!(ctx.t("err.invalid_pc_name"));
         }
         let script = |n: &str| format!("Rename-Computer -NewName '{n}' -Force");
         out.undo.push(UndoRecord::Command {
@@ -290,10 +268,10 @@ mod tests {
     #[test]
     fn wifi_skips_existing_profiles() {
         let (ctx, f) = fake();
-        let usb = wifi_dir(&ctx.base_dir);
-        std::fs::create_dir_all(&usb).unwrap();
-        std::fs::write(usb.join("Wi-Fi-Home.xml"), profile_xml("Home")).unwrap();
-        std::fs::write(usb.join("Wi-Fi-Work.xml"), profile_xml("Work")).unwrap();
+        let dir = wifi_dir(&ctx.base_dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Wi-Fi-Home.xml"), profile_xml("Home")).unwrap();
+        std::fs::write(dir.join("Wi-Fi-Work.xml"), profile_xml("Work")).unwrap();
         let sys = ctx.paths.program_data.join("Microsoft\\Wlansvc\\Profiles\\Interfaces\\{X}");
         std::fs::create_dir_all(&sys).unwrap();
         std::fs::write(sys.join("{1}.xml"), profile_xml("Home")).unwrap();
@@ -318,15 +296,15 @@ mod tests {
         let (ctx, _f) = fake();
         let mut a = Applied::default();
         WifiImport.apply(&ctx, &Params::new(), &mut a).unwrap();
-        assert_eq!(a.skipped.as_deref(), Some("لا توجد شبكات محفوظة في الفلاش"));
+        assert_eq!(a.skipped, Some(ctx.t("skip.no_wifi_files")));
     }
 
     #[test]
     fn wifi_add_failure_reports_netsh_error() {
         let (ctx, f) = fake();
-        let usb = wifi_dir(&ctx.base_dir);
-        std::fs::create_dir_all(&usb).unwrap();
-        std::fs::write(usb.join("a.xml"), profile_xml("A")).unwrap();
+        let dir = wifi_dir(&ctx.base_dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.xml"), profile_xml("A")).unwrap();
         f.run.on(
             "netsh wlan add",
             Output {
@@ -340,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn export_wifi_runs_netsh_to_usb() {
+    fn export_wifi_runs_netsh_into_tool_folder() {
         let (ctx, f) = fake();
         let n = export_wifi(&ctx).unwrap();
         assert_eq!(n, 0);

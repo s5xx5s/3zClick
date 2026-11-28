@@ -34,7 +34,12 @@ fn utf16z(s: &str) -> Vec<u8> {
 }
 
 fn from_utf16(bytes: &[u8]) -> String {
-    let u: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let u: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
     let end = u.iter().position(|&c| c == 0).unwrap_or(u.len());
     String::from_utf16_lossy(&u[..end])
 }
@@ -79,7 +84,13 @@ pub fn from_raw(v: &RegValue) -> Option<RegData> {
         REG_SZ => RegData::Sz(from_utf16(&v.bytes)),
         REG_EXPAND_SZ => RegData::ExpandSz(from_utf16(&v.bytes)),
         REG_MULTI_SZ => {
-            let u: Vec<u16> = v.bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let u: Vec<u16> = v
+                .bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
             RegData::MultiSz(
                 u.split(|&c| c == 0)
                     .filter(|s| !s.is_empty())

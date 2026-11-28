@@ -1,9 +1,13 @@
+//! The `Tweak` trait and the declarative building blocks shared by every tweak.
+
 use crate::ctx::{Ctx, RegLoc, UserKind};
 use crate::registry::RegData;
 use crate::undo::{set_value, UndoRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use zclick_i18n::{lookup, tf, Lang};
 
+/// What the user has to do before a change takes full effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, PartialOrd, Ord, Default)]
 pub enum Needs {
     #[default]
@@ -25,16 +29,44 @@ pub enum Section {
     Updates,
 }
 
+/// A catalog key plus its placeholder values, rendered in whatever language is active at display time.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Text {
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<(String, String)>,
+}
+
+impl Text {
+    pub fn new(key: impl Into<String>) -> Self {
+        Text {
+            key: key.into(),
+            args: vec![],
+        }
+    }
+
+    pub fn with(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.args.push((name.into(), value.into()));
+        self
+    }
+
+    pub fn render(&self, lang: Lang) -> String {
+        let args: Vec<(&str, &str)> = self.args.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        tf(lang, &self.key, &args)
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub enum ParamKind {
+    /// One of `options` (values). Labels come from `opt.<tweak>.<param>.<value>`, or the value itself.
     Choice {
-        options: Vec<(String, String)>,
+        options: Vec<String>,
         default: String,
     },
     Text {
         default: String,
     },
-    /// A keyboard shortcut the user presses, e.g. "Ctrl+Alt+Space".
+    /// A keyboard shortcut the user presses, e.g. "Ctrl+Shift+Space".
     Hotkey {
         default: String,
     },
@@ -43,28 +75,34 @@ pub enum ParamKind {
 #[derive(Clone, Debug, Serialize)]
 pub struct ParamSpec {
     pub key: String,
-    pub label_ar: String,
     pub kind: ParamKind,
 }
 
 impl ParamSpec {
-    pub fn choice(key: &str, label_ar: &str, options: &[(&str, &str)], default: &str) -> Self {
+    pub fn choice(key: &str, options: &[&str], default: &str) -> Self {
         ParamSpec {
             key: key.into(),
-            label_ar: label_ar.into(),
             kind: ParamKind::Choice {
-                options: options.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+                options: options.iter().map(|o| o.to_string()).collect(),
                 default: default.into(),
             },
         }
     }
-    pub fn text(key: &str, label_ar: &str, default: &str) -> Self {
+
+    pub fn text(key: &str, default: &str) -> Self {
         ParamSpec {
             key: key.into(),
-            label_ar: label_ar.into(),
             kind: ParamKind::Text { default: default.into() },
         }
     }
+
+    pub fn hotkey(key: &str, default: &str) -> Self {
+        ParamSpec {
+            key: key.into(),
+            kind: ParamKind::Hotkey { default: default.into() },
+        }
+    }
+
     pub fn default_value(&self) -> &str {
         match &self.kind {
             ParamKind::Choice { default, .. } | ParamKind::Text { default } | ParamKind::Hotkey { default } => default,
@@ -76,8 +114,8 @@ impl ParamSpec {
 pub struct TweakInfo {
     pub id: String,
     pub section: Section,
-    pub title_ar: String,
-    pub desc_ar: String,
+    pub title: Text,
+    pub desc: Text,
     pub needs: Needs,
     pub reversible: bool,
     pub params: Vec<ParamSpec>,
@@ -85,29 +123,49 @@ pub struct TweakInfo {
 }
 
 impl TweakInfo {
-    pub fn new(id: &str, section: Section, title_ar: &str, desc_ar: &str, needs: Needs) -> Self {
+    /// Title and description come from `tweak.<id>.title` and `tweak.<id>.desc`.
+    pub fn new(id: &str, section: Section, needs: Needs) -> Self {
         TweakInfo {
             id: id.into(),
             section,
-            title_ar: title_ar.into(),
-            desc_ar: desc_ar.into(),
+            title: Text::new(format!("tweak.{id}.title")),
+            desc: Text::new(format!("tweak.{id}.desc")),
             needs,
             reversible: true,
             params: vec![],
             min_build: None,
         }
     }
+
+    pub fn texts(mut self, title: Text, desc: Text) -> Self {
+        self.title = title;
+        self.desc = desc;
+        self
+    }
+
     pub fn min_build(mut self, b: u32) -> Self {
         self.min_build = Some(b);
         self
     }
+
     pub fn irreversible(mut self) -> Self {
         self.reversible = false;
         self
     }
+
     pub fn param(mut self, p: ParamSpec) -> Self {
         self.params.push(p);
         self
+    }
+
+    pub fn param_label(&self, lang: Lang, param: &str) -> String {
+        tf(lang, &format!("param.{}.{param}", self.id), &[])
+    }
+
+    pub fn option_label(&self, lang: Lang, param: &str, value: &str) -> String {
+        lookup(lang, &format!("opt.{}.{param}.{value}", self.id))
+            .unwrap_or(value)
+            .to_string()
     }
 }
 
@@ -125,6 +183,7 @@ pub fn param<'a>(info: &'a TweakInfo, p: &'a Params, key: &str) -> &'a str {
         .unwrap_or("")
 }
 
+/// The outcome of one `apply`: undo records, notes for the report, or a reason it was skipped.
 #[derive(Default, Debug)]
 pub struct Applied {
     pub undo: Vec<UndoRecord>,
@@ -132,23 +191,18 @@ pub struct Applied {
     pub skipped: Option<String>,
 }
 
-impl Applied {
-    pub fn skipped(reason: impl Into<String>) -> Self {
-        Applied {
-            skipped: Some(reason.into()),
-            ..Default::default()
-        }
-    }
-}
-
 pub trait Tweak: Send + Sync {
     fn info(&self) -> TweakInfo;
-    /// Push undo records into `out.undo` *before* each change, so a mid-way error keeps them.
+
+    /// Applies the tweak. Undo records are pushed to `out.undo` *before* each change, so a failure
+    /// part-way through still leaves everything already changed undoable.
     fn apply(&self, ctx: &Ctx, p: &Params, out: &mut Applied) -> anyhow::Result<()>;
+
     fn is_applied(&self, _ctx: &Ctx) -> anyhow::Result<Option<bool>> {
         Ok(None)
     }
-    /// Static registry values, for tweaks that are pure registry writes.
+
+    /// The registry values of a pure-registry tweak.
     fn reg_values(&self) -> Option<&[RegVal]> {
         None
     }
@@ -164,7 +218,7 @@ pub enum Target {
 pub const ALL_USERS: &[UserKind] = &[UserKind::Current, UserKind::Other, UserKind::Default];
 pub const ALL_USERS_AND_WELCOME: &[UserKind] = &[UserKind::Current, UserKind::Other, UserKind::Default, UserKind::WelcomeScreen];
 
-/// All locations a target expands to in this context.
+/// Every registry location `target` stands for in this context.
 pub fn target_locs(ctx: &Ctx, target: Target, path: &str) -> Vec<RegLoc> {
     let kinds = match target {
         Target::Machine => return vec![RegLoc::machine(path)],
@@ -193,6 +247,7 @@ pub fn dw(target: Target, path: &'static str, name: &'static str, v: u32) -> Reg
         data: RegData::Dword(v),
     }
 }
+
 pub fn sz(target: Target, path: &'static str, name: &'static str, v: &str) -> RegVal {
     RegVal {
         target,
@@ -202,6 +257,7 @@ pub fn sz(target: Target, path: &'static str, name: &'static str, v: &str) -> Re
     }
 }
 
+/// A tweak that only writes fixed registry values.
 pub struct RegTweak {
     pub info: TweakInfo,
     pub values: Vec<RegVal>,
@@ -211,6 +267,7 @@ impl Tweak for RegTweak {
     fn info(&self) -> TweakInfo {
         self.info.clone()
     }
+
     fn apply(&self, ctx: &Ctx, _p: &Params, out: &mut Applied) -> anyhow::Result<()> {
         for v in &self.values {
             for loc in target_locs(ctx, v.target, v.path) {
@@ -219,6 +276,8 @@ impl Tweak for RegTweak {
         }
         Ok(())
     }
+
+    /// Checks machine values and the current user only.
     fn is_applied(&self, ctx: &Ctx) -> anyhow::Result<Option<bool>> {
         for v in &self.values {
             let loc = match v.target {
@@ -234,6 +293,7 @@ impl Tweak for RegTweak {
         }
         Ok(Some(true))
     }
+
     fn reg_values(&self) -> Option<&[RegVal]> {
         Some(&self.values)
     }
@@ -251,7 +311,7 @@ mod tests {
 
     fn t() -> RegTweak {
         RegTweak {
-            info: TweakInfo::new("t", Section::Appearance, "t", "t", Needs::None),
+            info: TweakInfo::new("t", Section::Appearance, Needs::None),
             values: vec![
                 dw(Target::Machine, "SOFTWARE\\M", "m", 1),
                 dw(Target::AllUsers, "Software\\U", "u", 0),
@@ -292,8 +352,20 @@ mod tests {
     #[test]
     fn welcome_target_includes_default_hive() {
         let (ctx, _f) = fake();
-        let locs = target_locs(&ctx, Target::AllUsersAndWelcome, "X");
-        assert_eq!(locs.len(), 4);
+        assert_eq!(target_locs(&ctx, Target::AllUsersAndWelcome, "X").len(), 4);
         assert_eq!(target_locs(&ctx, Target::Machine, "X"), vec![RegLoc::machine("X")]);
+    }
+
+    #[test]
+    fn text_renders_in_each_language_with_args() {
+        let text = Text::new("app.install.title").with("name", "VLC");
+        assert_eq!(text.render(Lang::En), "Install VLC");
+        assert_eq!(text.render(Lang::Ar), "تثبيت VLC");
+    }
+
+    #[test]
+    fn option_label_falls_back_to_value() {
+        let info = TweakInfo::new("x.y", Section::Typing, Needs::None);
+        assert_eq!(info.option_label(Lang::En, "p", "Alt+Shift"), "Alt+Shift");
     }
 }

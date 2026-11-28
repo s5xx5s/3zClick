@@ -66,13 +66,7 @@ pub struct AddArabic;
 
 impl Tweak for AddArabic {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            "lang.arabic",
-            Section::Language,
-            "إضافة لوحة المفاتيح العربية",
-            "يضيف لوحة المفاتيح العربية (101) بجانب الإنجليزية، دون تغيير لغة عرض ويندوز.",
-            Needs::Logoff,
-        )
+        TweakInfo::new("lang.arabic", Section::Language, Needs::Logoff)
     }
     fn apply(&self, ctx: &Ctx, _p: &Params, out: &mut Applied) -> anyhow::Result<()> {
         let list = parse_lang_list(&ps_ok(ctx, READ_LIST)?)?;
@@ -162,17 +156,9 @@ pub struct SwitchHotkey;
 
 impl Tweak for SwitchHotkey {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            "lang.hotkey",
-            Section::Language,
-            "اختصار تغيير اللغة",
-            "يضبط الاختصار الذي يغيّر لغة الكيبورد. لتعمل الجهة اليمنى أيضاً فعّل «إصلاح Alt+Shift من الجهة اليمنى».",
-            Needs::Logoff,
-        )
-        .param(ParamSpec::choice(
+        TweakInfo::new("lang.hotkey", Section::Language, Needs::Logoff).param(ParamSpec::choice(
             "combo",
-            "الاختصار",
-            &[("alt_shift", "Alt+Shift"), ("ctrl_shift", "Ctrl+Shift")],
+            &["alt_shift", "ctrl_shift"],
             "alt_shift",
         ))
     }

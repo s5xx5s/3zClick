@@ -27,19 +27,13 @@ pub struct PowerPlan;
 
 impl Tweak for PowerPlan {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            "perf.power",
-            Section::Performance,
-            "خطة طاقة أداء عالٍ",
-            "يشغّل الجهاز بأعلى أداء بدل التوفير في الطاقة.",
-            Needs::None,
-        )
+        TweakInfo::new("perf.power", Section::Performance, Needs::None)
     }
     fn apply(&self, ctx: &Ctx, _p: &Params, out: &mut Applied) -> anyhow::Result<()> {
         let cur = find_guid(&run_ok(ctx, "powercfg", &["/getactivescheme"])?.stdout)
-            .ok_or_else(|| anyhow::anyhow!("تعذّر قراءة خطة الطاقة الحالية"))?;
+            .ok_or_else(|| anyhow::anyhow!(ctx.t("err.read_power_plan")))?;
         if cur == HIGH_PERF {
-            out.skipped = Some("مطبّق مسبقاً".into());
+            out.skipped = Some(ctx.t("skip.already_applied"));
             return Ok(());
         }
         let slot = out.undo.len();
@@ -48,7 +42,7 @@ impl Tweak for PowerPlan {
         if o.code != 0 {
             // Modern Standby laptops hide the plan; a copy of it can still be activated.
             let dup = run_ok(ctx, "powercfg", &["-duplicatescheme", HIGH_PERF])?;
-            let new = find_guid(&dup.stdout).ok_or_else(|| anyhow::anyhow!("تعذّر إنشاء خطة الأداء العالي"))?;
+            let new = find_guid(&dup.stdout).ok_or_else(|| anyhow::anyhow!(ctx.t("err.create_power_plan")))?;
             out.undo.insert(slot, UndoRecord::cmd_lenient("powercfg", &["/delete", &new]));
             run_ok(ctx, "powercfg", &["/setactive", &new])?;
         }
@@ -60,18 +54,12 @@ pub struct HibernateOff;
 
 impl Tweak for HibernateOff {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            "perf.hibernate_off",
-            Section::Performance,
-            "إيقاف وضع السبات",
-            "يوقف السبات ويحذف ملفه الكبير من القرص C.",
-            Needs::None,
-        )
+        TweakInfo::new("perf.hibernate_off", Section::Performance, Needs::None)
     }
     fn apply(&self, ctx: &Ctx, _p: &Params, out: &mut Applied) -> anyhow::Result<()> {
         let k = ctx.key(&RegLoc::machine("SYSTEM\\CurrentControlSet\\Control\\Power"))?;
         if ctx.reg.get(&k, "HibernateEnabled")? == Some(RegData::Dword(0)) {
-            out.skipped = Some("السبات متوقف مسبقاً".into());
+            out.skipped = Some(ctx.t("skip.hibernation_off"));
             return Ok(());
         }
         out.undo.push(UndoRecord::cmd("powercfg", &["/h", "on"]));
@@ -131,21 +119,9 @@ pub struct Dns;
 
 impl Tweak for Dns {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            "perf.dns",
-            Section::Performance,
-            "تغيير DNS",
-            "يغيّر خادم DNS لكل اتصالات الشبكة النشطة.",
-            Needs::None,
-        )
-        .param(ParamSpec::choice(
+        TweakInfo::new("perf.dns", Section::Performance, Needs::None).param(ParamSpec::choice(
             "provider",
-            "الخادم",
-            &[
-                ("cloudflare", "Cloudflare (1.1.1.1)"),
-                ("google", "Google (8.8.8.8)"),
-                ("auto", "تلقائي من الراوتر"),
-            ],
+            &["cloudflare", "google", "auto"],
             "cloudflare",
         ))
     }
@@ -161,7 +137,7 @@ impl Tweak for Dns {
         .collect();
         let adapters = parse_adapters(&ps_ok(ctx, ADAPTERS)?)?;
         if adapters.is_empty() {
-            anyhow::bail!("لا يوجد اتصال شبكة نشط");
+            anyhow::bail!(ctx.t("err.no_active_network"));
         }
         for a in adapters {
             let guid = a.guid.to_lowercase();
@@ -352,7 +328,7 @@ mod tests {
     fn dns_no_adapters_fails() {
         let (ctx, _f) = fake();
         let e = Dns.apply(&ctx, &Params::new(), &mut Applied::default()).unwrap_err();
-        assert!(e.to_string().contains("لا يوجد اتصال شبكة نشط"));
+        assert_eq!(e.to_string(), ctx.t("err.no_active_network"));
     }
 
     #[test]

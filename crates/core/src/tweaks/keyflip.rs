@@ -1,6 +1,6 @@
 use crate::ctx::{Ctx, RegLoc};
 use crate::registry::RegData;
-use crate::tweak::{param, Applied, Needs, ParamKind, ParamSpec, Params, Section, Tweak, TweakInfo};
+use crate::tweak::{param, Applied, Needs, ParamSpec, Params, Section, Tweak, TweakInfo};
 use crate::undo::{set_value, UndoRecord};
 
 pub const RUN_KEY: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -23,28 +23,17 @@ pub fn config_json(hotkey: &str) -> Result<String, String> {
 
 impl Tweak for KeyFlipInstall {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            "lang.keyflip",
-            Section::Language,
-            "قلب النص بالاختصار",
-            "حدّد نصاً كُتب بلغة الكيبورد الخطأ (مثل high بدل اهلا) واضغط الاختصار فيتصحح وتتحول لغة الكيبورد معه.",
-            Needs::None,
-        )
-        .param(ParamSpec {
-            key: "hotkey".into(),
-            label_ar: "اختصار قلب النص (اضغطه هنا)".into(),
-            kind: ParamKind::Hotkey {
-                default: zclick_keyflip::DEFAULT_HOTKEY.into(),
-            },
-        })
+        TweakInfo::new("lang.keyflip", Section::Language, Needs::None)
+            .param(ParamSpec::hotkey("hotkey", zclick_keyflip::DEFAULT_HOTKEY))
     }
     fn apply(&self, ctx: &Ctx, p: &Params, out: &mut Applied) -> anyhow::Result<()> {
         let info = self.info();
         let src = ctx.base_dir.join("3zClick-KeyFlip.exe");
         if !src.is_file() {
-            anyhow::bail!("3zClick-KeyFlip.exe غير موجود بجانب البرنامج");
+            anyhow::bail!(ctx.t("err.keyflip_missing"));
         }
-        let json = config_json(param(&info, p, "hotkey")).map_err(|e| anyhow::anyhow!("اختصار قلب النص: {e}"))?;
+        let json = config_json(param(&info, p, "hotkey"))
+            .map_err(|e| anyhow::anyhow!(ctx.tf("err.keyflip_hotkey", &[("error", &e)])))?;
         if let Some(w) = zclick_keyflip::Hotkey::parse(param(&info, p, "hotkey"))
             .ok()
             .and_then(|h| h.warning())
@@ -110,7 +99,7 @@ mod tests {
         let e = KeyFlipInstall
             .apply(&ctx, &Params::new(), &mut Applied::default())
             .unwrap_err();
-        assert!(e.to_string().contains("3zClick-KeyFlip.exe غير موجود"));
+        assert_eq!(e.to_string(), ctx.t("err.keyflip_missing"));
     }
 
     #[test]

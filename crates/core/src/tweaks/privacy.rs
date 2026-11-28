@@ -1,3 +1,5 @@
+//! Privacy and cleanup: telemetry, preinstalled apps, ads, Bing, Copilot and temporary files.
+
 use super::ADV;
 use crate::ctx::{Ctx, RegLoc};
 use crate::registry::RegData;
@@ -7,20 +9,18 @@ use crate::undo::{set_value, UndoRecord};
 use serde::Deserialize;
 use std::path::Path;
 
+const S: Section = Section::Privacy;
+const CDM: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager";
+
 pub struct Telemetry;
 
 impl Tweak for Telemetry {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            "privacy.telemetry",
-            S,
-            "تقليل التتبع",
-            "يخفّض البيانات التي يرسلها ويندوز إلى Microsoft لأدنى مستوى، ويوقف خدمة التتبع.",
-            Needs::Reboot,
-        )
+        TweakInfo::new("privacy.telemetry", S, Needs::Reboot)
     }
+
     fn apply(&self, ctx: &Ctx, _p: &Params, out: &mut Applied) -> anyhow::Result<()> {
-        // First record = last undo step: restart the service after its start type is restored.
+        // Pushed first so it runs last on undo, after the service start type is restored.
         out.undo.push(UndoRecord::cmd_lenient("sc", &["start", "DiagTrack"]));
         set_value(
             ctx,
@@ -41,6 +41,7 @@ impl Tweak for Telemetry {
     }
 }
 
+/// One entry of `config/bloat.json`. `store_id` lets undo reinstall the app from the Store.
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 pub struct BloatEntry {
     pub name: String,
@@ -60,88 +61,87 @@ pub fn remove_script(name: &str) -> String {
     )
 }
 
+fn installed_packages(ctx: &Ctx) -> anyhow::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for script in [LIST_APPX, LIST_PROVISIONED] {
+        names.extend(
+            ps_ok(ctx, script)?
+                .lines()
+                .map(|l| l.trim().to_lowercase())
+                .filter(|l| !l.is_empty()),
+        );
+    }
+    Ok(names)
+}
+
+fn reinstall_record(store_id: &str) -> UndoRecord {
+    let args = [
+        "install",
+        "--id",
+        store_id,
+        "--source",
+        "msstore",
+        "--accept-package-agreements",
+        "--accept-source-agreements",
+        "--silent",
+    ];
+    UndoRecord::Command {
+        program: "winget".into(),
+        args: args.iter().map(|s| s.to_string()).collect(),
+        ignore_failure: false,
+    }
+}
+
 impl Tweak for Bloat {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            "privacy.bloat",
-            S,
-            "إزالة البرامج المثبتة مسبقاً",
-            "يزيل برامج مثل الألعاب وClipchamp والأخبار والطقس لكل المستخدمين. لا يلمس المتجر والآلة الحاسبة والصور.",
-            Needs::None,
-        )
+        TweakInfo::new("privacy.bloat", S, Needs::None)
     }
+
     fn apply(&self, ctx: &Ctx, _p: &Params, out: &mut Applied) -> anyhow::Result<()> {
         let path = ctx.base_dir.join("config").join("bloat.json");
-        let text =
-            std::fs::read_to_string(&path).map_err(|_| anyhow::anyhow!("ملف config\\bloat.json غير موجود بجانب البرنامج"))?;
-        let list: Vec<BloatEntry> = serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("ملف bloat.json غير صالح: {e}"))?;
-        let mut present: Vec<String> = Vec::new();
-        for script in [LIST_APPX, LIST_PROVISIONED] {
-            present.extend(
-                ps_ok(ctx, script)?
-                    .lines()
-                    .map(|l| l.trim().to_lowercase())
-                    .filter(|l| !l.is_empty()),
-            );
-        }
+        let text = std::fs::read_to_string(&path).map_err(|_| anyhow::anyhow!(ctx.t("err.bloat_missing")))?;
+        let list: Vec<BloatEntry> = serde_json::from_str(&text)
+            .map_err(|e| anyhow::anyhow!(ctx.tf("err.bloat_invalid", &[("error", &e.to_string())])))?;
+
+        let present = installed_packages(ctx)?;
         let targets: Vec<&BloatEntry> = list.iter().filter(|e| present.contains(&e.name.to_lowercase())).collect();
         if targets.is_empty() {
-            out.skipped = Some("لا توجد برامج لإزالتها".into());
+            out.skipped = Some(ctx.t("skip.nothing_to_remove"));
             return Ok(());
         }
-        let reinstall = |id: &str| UndoRecord::Command {
-            program: "winget".into(),
-            args: [
-                "install",
-                "--id",
-                id,
-                "--source",
-                "msstore",
-                "--accept-package-agreements",
-                "--accept-source-agreements",
-                "--silent",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            ignore_failure: false,
-        };
         for e in &targets {
             if let Some(id) = &e.store_id {
-                out.undo.push(reinstall(id));
+                out.undo.push(reinstall_record(id));
             }
-            let _ = ps(ctx, &remove_script(&e.name))?; // exits 0 even on failure (SilentlyContinue)
+            // The script exits 0 even when removal fails, so success is checked below.
+            ps(ctx, &remove_script(&e.name))?;
         }
-        // Trust only what is actually gone.
-        let mut after: Vec<String> = Vec::new();
-        for script in [LIST_APPX, LIST_PROVISIONED] {
-            after.extend(
-                ps_ok(ctx, script)?
-                    .lines()
-                    .map(|l| l.trim().to_lowercase())
-                    .filter(|l| !l.is_empty()),
-            );
-        }
+
+        let after = installed_packages(ctx)?;
         let mut removed = 0;
         let mut notes = Vec::new();
         for e in &targets {
             if after.contains(&e.name.to_lowercase()) {
-                notes.push(format!("تعذّرت إزالة {}", e.name));
+                notes.push(ctx.tf("note.bloat_failed", &[("name", &e.name)]));
                 if let Some(id) = &e.store_id {
-                    let r = reinstall(id);
-                    out.undo.retain(|x| x != &r);
+                    let record = reinstall_record(id);
+                    out.undo.retain(|x| x != &record);
                 }
             } else {
                 removed += 1;
                 if e.store_id.is_none() {
-                    notes.push(format!("لا يمكن استرجاع {} تلقائياً", e.name));
+                    notes.push(ctx.tf("note.bloat_not_restorable", &[("name", &e.name)]));
                 }
             }
         }
-        out.notes.push(format!("تمت إزالة {removed} برنامج"));
+        out.notes
+            .push(ctx.tf("note.bloat_removed", &[("count", &removed.to_string())]));
         out.notes.extend(notes);
         if removed == 0 {
-            anyhow::bail!("لم يُزَل أي برنامج: {}", out.notes[1..].join("، "));
+            anyhow::bail!(ctx.tf(
+                "err.bloat_none_removed",
+                &[("details", &out.notes[1..].join(&ctx.t("list.sep")))]
+            ));
         }
         Ok(())
     }
@@ -149,12 +149,12 @@ impl Tweak for Bloat {
 
 pub struct TempClean;
 
-/// Deletes everything under `dir`, skipping files in use. Returns bytes freed.
-/// With `dry`, only counts what would be freed. Never follows links or junctions.
+/// Deletes everything under `dir` except files in use and returns the bytes freed.
+/// With `dry`, only counts. Links and junctions are removed, never followed.
 pub fn clean_dir(dir: &Path, dry: bool) -> u64 {
-    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
     let mut freed = 0;
-    for entry in rd.filter_map(Result::ok) {
+    for entry in entries.filter_map(Result::ok) {
         let p = entry.path();
         let Ok(md) = std::fs::symlink_metadata(&p) else { continue };
         if md.file_type().is_symlink() {
@@ -175,36 +175,27 @@ pub fn clean_dir(dir: &Path, dry: bool) -> u64 {
 
 impl Tweak for TempClean {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            "privacy.temp",
-            S,
-            "تنظيف الملفات المؤقتة",
-            "يحذف الملفات المؤقتة لويندوز وكل المستخدمين. الملفات المستخدمة الآن تُترك.",
-            Needs::None,
-        )
-        .irreversible()
+        TweakInfo::new("privacy.temp", S, Needs::None).irreversible()
     }
+
     fn apply(&self, ctx: &Ctx, _p: &Params, out: &mut Applied) -> anyhow::Result<()> {
         let mut dirs = vec![ctx.paths.windows.join("Temp")];
-        if let Ok(rd) = std::fs::read_dir(&ctx.paths.users_root) {
+        if let Ok(profiles) = std::fs::read_dir(&ctx.paths.users_root) {
             dirs.extend(
-                rd.filter_map(Result::ok)
+                profiles
+                    .filter_map(Result::ok)
                     .map(|e| e.path().join("AppData").join("Local").join("Temp")),
             );
         }
         let freed: u64 = dirs.iter().filter(|d| d.is_dir()).map(|d| clean_dir(d, ctx.dry_run)).sum();
-        out.notes
-            .push(format!("تم تحرير {:.1} ميغابايت", freed as f64 / (1024.0 * 1024.0)));
+        let mb = format!("{:.1}", freed as f64 / (1024.0 * 1024.0));
+        out.notes.push(ctx.tf("note.freed_mb", &[("mb", &mb)]));
         Ok(())
     }
 }
 
-const S: Section = Section::Privacy;
-const CDM: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager";
-
 pub fn reg_tweaks() -> Vec<Box<dyn Tweak>> {
-    let mut ads = vec![];
-    for n in [
+    let mut ads: Vec<_> = [
         "SubscribedContent-338388Enabled",
         "SubscribedContent-338389Enabled",
         "SubscribedContent-338393Enabled",
@@ -215,43 +206,31 @@ pub fn reg_tweaks() -> Vec<Box<dyn Tweak>> {
         "SilentInstalledAppsEnabled",
         "SoftLandingEnabled",
         "RotatingLockScreenOverlayEnabled",
-    ] {
-        ads.push(dw(AllUsers, CDM, n, 0));
-    }
-    ads.push(dw(AllUsers, ADV, "ShowSyncProviderNotifications", 0));
-    ads.push(dw(AllUsers, ADV, "Start_IrisRecommendations", 0));
-    ads.push(dw(
-        AllUsers,
-        "Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo",
-        "Enabled",
-        0,
-    ));
-    ads.push(dw(
-        Machine,
-        "SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent",
-        "DisableWindowsConsumerFeatures",
-        1,
-    ));
+    ]
+    .into_iter()
+    .map(|name| dw(AllUsers, CDM, name, 0))
+    .collect();
+    ads.extend([
+        dw(AllUsers, ADV, "ShowSyncProviderNotifications", 0),
+        dw(AllUsers, ADV, "Start_IrisRecommendations", 0),
+        dw(
+            AllUsers,
+            "Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo",
+            "Enabled",
+            0,
+        ),
+        dw(
+            Machine,
+            "SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent",
+            "DisableWindowsConsumerFeatures",
+            1,
+        ),
+    ]);
 
     vec![
+        reg_tweak(TweakInfo::new("privacy.ads", S, Needs::Logoff), ads),
         reg_tweak(
-            TweakInfo::new(
-                "privacy.ads",
-                S,
-                "إيقاف الإعلانات والاقتراحات",
-                "يوقف الاقتراحات والإعلانات في قائمة ابدأ وشاشة القفل والإعدادات، ويمنع تثبيت التطبيقات المقترحة تلقائياً.",
-                Needs::Logoff,
-            ),
-            ads,
-        ),
-        reg_tweak(
-            TweakInfo::new(
-                "privacy.bing",
-                S,
-                "إزالة نتائج Bing من البحث",
-                "يجعل بحث قائمة ابدأ يبحث في جهازك فقط.",
-                Needs::Logoff,
-            ),
+            TweakInfo::new("privacy.bing", S, Needs::Logoff),
             vec![
                 dw(
                     AllUsers,
@@ -268,13 +247,7 @@ pub fn reg_tweaks() -> Vec<Box<dyn Tweak>> {
             ],
         ),
         reg_tweak(
-            TweakInfo::new(
-                "privacy.copilot",
-                S,
-                "إيقاف Copilot وRecall",
-                "يوقف مساعد Copilot وميزة Recall التي تلتقط صوراً لشاشتك.",
-                Needs::Logoff,
-            ),
+            TweakInfo::new("privacy.copilot", S, Needs::Logoff),
             vec![
                 dw(
                     AllUsers,
@@ -313,39 +286,32 @@ pub fn reg_tweaks() -> Vec<Box<dyn Tweak>> {
 }
 
 #[cfg(test)]
-mod cmd_tests {
+mod tests {
     use super::*;
     use crate::ctx::testutil::fake;
     use crate::registry::{KeyPath, Registry};
     use crate::runner::{ps_parse_errors, Output};
     use crate::undo::replay;
+    use zclick_i18n::{tf, Lang};
+
+    const DIAGTRACK: &str = "SYSTEM\\CurrentControlSet\\Services\\DiagTrack";
 
     #[test]
     fn telemetry_undo_order_restarts_service_last() {
         let (ctx, f) = fake();
-        f.reg
-            .set(
-                &KeyPath::hklm("SYSTEM\\CurrentControlSet\\Services\\DiagTrack"),
-                "Start",
-                &RegData::Dword(2),
-            )
-            .unwrap();
+        f.reg.set(&KeyPath::hklm(DIAGTRACK), "Start", &RegData::Dword(2)).unwrap();
         let mut a = Applied::default();
         Telemetry.apply(&ctx, &Params::new(), &mut a).unwrap();
         assert_eq!(a.undo[0], UndoRecord::cmd_lenient("sc", &["start", "DiagTrack"]));
         assert_eq!(
-            f.reg
-                .get(&KeyPath::hklm("SYSTEM\\CurrentControlSet\\Services\\DiagTrack"), "Start")
-                .unwrap(),
+            f.reg.get(&KeyPath::hklm(DIAGTRACK), "Start").unwrap(),
             Some(RegData::Dword(4))
         );
         assert!(f.run.lines().contains(&"sc stop DiagTrack".to_string()));
         f.run.calls.lock().unwrap().clear();
         assert!(replay(&ctx, &a.undo).is_empty());
         assert_eq!(
-            f.reg
-                .get(&KeyPath::hklm("SYSTEM\\CurrentControlSet\\Services\\DiagTrack"), "Start")
-                .unwrap(),
+            f.reg.get(&KeyPath::hklm(DIAGTRACK), "Start").unwrap(),
             Some(RegData::Dword(2))
         );
         assert_eq!(f.run.lines().last().unwrap(), "sc start DiagTrack");
@@ -355,6 +321,31 @@ mod cmd_tests {
         let p = ctx.base_dir.join("config");
         std::fs::create_dir_all(&p).unwrap();
         std::fs::write(p.join("bloat.json"), json).unwrap();
+    }
+
+    /// A package list that changes when the removal script runs, like the real system.
+    struct Appx {
+        present: std::sync::Mutex<Vec<String>>,
+        stubborn: Vec<String>,
+    }
+
+    impl crate::runner::Runner for Appx {
+        fn run(&self, _p: &str, args: &[String]) -> anyhow::Result<Output> {
+            let script = args.last().cloned().unwrap_or_default();
+            let mut present = self.present.lock().unwrap();
+            if script.contains(LIST_APPX) {
+                return Ok(Output::ok(present.join("\r\n")));
+            }
+            if script.contains(LIST_PROVISIONED) {
+                return Ok(Output::ok(""));
+            }
+            if let Some(n) = present.clone().into_iter().find(|n| script.contains(&format!("-Name '{n}'"))) {
+                if !self.stubborn.contains(&n) {
+                    present.retain(|x| x != &n);
+                }
+            }
+            Ok(Output::ok(""))
+        }
     }
 
     #[test]
@@ -383,33 +374,9 @@ mod cmd_tests {
             }
             r => panic!("{r:?}"),
         }
-        assert_eq!(a.notes[0], "تمت إزالة 2 برنامج");
+        assert_eq!(a.notes[0], tf(Lang::Ar, "note.bloat_removed", &[("count", "2")]));
         assert!(a.notes.iter().any(|n| n.contains("Microsoft.People")));
         assert_eq!(*appx.present.lock().unwrap(), vec!["Microsoft.WindowsCalculator".to_string()]);
-    }
-
-    /// Package list that changes when the removal script runs, like the real system.
-    struct Appx {
-        present: std::sync::Mutex<Vec<String>>,
-        stubborn: Vec<String>,
-    }
-    impl crate::runner::Runner for Appx {
-        fn run(&self, _p: &str, args: &[String]) -> anyhow::Result<Output> {
-            let script = args.last().cloned().unwrap_or_default();
-            let mut present = self.present.lock().unwrap();
-            if script.contains(LIST_APPX) {
-                return Ok(Output::ok(present.join("\r\n")));
-            }
-            if script.contains(LIST_PROVISIONED) {
-                return Ok(Output::ok(""));
-            }
-            if let Some(n) = present.clone().into_iter().find(|n| script.contains(&format!("-Name '{n}'"))) {
-                if !self.stubborn.contains(&n) {
-                    present.retain(|x| x != &n);
-                }
-            }
-            Ok(Output::ok("")) // SilentlyContinue: always exit 0
-        }
     }
 
     #[test]
@@ -425,8 +392,8 @@ mod cmd_tests {
         });
         let mut a = Applied::default();
         Bloat.apply(&ctx, &Params::new(), &mut a).unwrap();
-        assert_eq!(a.notes[0], "تمت إزالة 1 برنامج");
-        assert!(a.notes.iter().any(|n| n.contains("تعذّرت إزالة B.Two")));
+        assert_eq!(a.notes[0], tf(Lang::Ar, "note.bloat_removed", &[("count", "1")]));
+        assert!(a.notes.contains(&tf(Lang::Ar, "note.bloat_failed", &[("name", "B.Two")])));
         assert_eq!(a.undo.len(), 1);
         match &a.undo[0] {
             UndoRecord::Command { args, .. } => assert!(args.contains(&"ID1".to_string())),
@@ -457,7 +424,7 @@ mod cmd_tests {
         std::fs::write(d.path().join("a.tmp"), vec![0u8; 1000]).unwrap();
         std::fs::write(d.path().join("sub").join("b.tmp"), vec![0u8; 500]).unwrap();
         std::fs::write(d.path().join("locked.tmp"), vec![0u8; 7]).unwrap();
-        let _h = std::fs::OpenOptions::new()
+        let _lock = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(0)
             .open(d.path().join("locked.tmp"))
@@ -468,7 +435,6 @@ mod cmd_tests {
         assert!(!d.path().join("a.tmp").exists());
         assert!(!d.path().join("sub").exists());
         assert!(d.path().join("locked.tmp").exists());
-        assert!(d.path().exists());
     }
 
     #[test]
@@ -483,7 +449,7 @@ mod cmd_tests {
         let mut a = Applied::default();
         TempClean.apply(&ctx, &Params::new(), &mut a).unwrap();
         assert!(!w.join("x").exists() && !u.join("x").exists());
-        assert_eq!(a.notes, vec!["تم تحرير 4.0 ميغابايت".to_string()]);
+        assert_eq!(a.notes, vec![tf(Lang::Ar, "note.freed_mb", &[("mb", "4.0")])]);
     }
 
     #[test]

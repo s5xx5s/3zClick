@@ -2,6 +2,7 @@ use crate::ctx::{UserKind, UserRef, UserTarget};
 use crate::registry::{KeyPath, RegData, Registry};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use zclick_i18n::{t, tf, Lang};
 
 pub const PROFILE_LIST: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList";
 
@@ -23,17 +24,22 @@ pub trait HiveLoader: Send + Sync {
 pub struct Mounts {
     loader: Arc<dyn HiveLoader>,
     names: Vec<String>,
+    lang: Lang,
 }
 
 impl Mounts {
-    pub fn none(loader: Arc<dyn HiveLoader>) -> Self {
-        Mounts { loader, names: vec![] }
+    pub fn none(loader: Arc<dyn HiveLoader>, lang: Lang) -> Self {
+        Mounts {
+            loader,
+            names: vec![],
+            lang,
+        }
     }
     pub fn names(&self) -> &[String] {
         &self.names
     }
 
-    /// Unloads every hive now, retrying briefly; returns an Arabic warning per hive left loaded.
+    /// Unloads every hive now, retrying briefly; returns a warning per hive left loaded.
     pub fn release(mut self) -> Vec<String> {
         self.unload_all()
     }
@@ -55,8 +61,10 @@ impl Mounts {
                 }
             }
             if let Some(e) = last {
-                warnings.push(format!(
-                    "تعذّر إغلاق إعدادات أحد المستخدمين ({n}): {e}. أعد تشغيل الجهاز قبل أن يسجّل هذا المستخدم الدخول."
+                warnings.push(tf(
+                    self.lang,
+                    "warn.hive_unload_failed",
+                    &[("name", &n), ("error", &e.to_string())],
                 ));
             }
         }
@@ -107,6 +115,7 @@ pub fn discover_users(
     current_sid: &str,
     users_root: &Path,
     include_others: bool,
+    lang: Lang,
 ) -> (Vec<ProfileEntry>, Vec<String>) {
     let mut warnings = Vec::new();
     let mut current = None;
@@ -135,7 +144,7 @@ pub fn discover_users(
         let loaded = reg.key_exists(&KeyPath::hku(sid.clone(), "")).unwrap_or(false);
         let kind = if is_current { UserKind::Current } else { UserKind::Other };
         if !loaded && !ntuser.exists() {
-            warnings.push(format!("تم تخطي المستخدم {label}: ملف إعداداته غير موجود"));
+            warnings.push(tf(lang, "warn.user_skipped_no_file", &[("name", &label)]));
             continue;
         }
         let e = ProfileEntry {
@@ -153,7 +162,7 @@ pub fn discover_users(
     }
     let mut out = vec![current.unwrap_or_else(|| ProfileEntry {
         sid: Some(current_sid.to_string()),
-        label: "الحساب الحالي".into(),
+        label: t(lang, "user.current"),
         ntuser: PathBuf::new(),
         loaded: true,
         kind: UserKind::Current,
@@ -164,17 +173,17 @@ pub fn discover_users(
         if def.exists() {
             out.push(ProfileEntry {
                 sid: None,
-                label: "الحسابات الجديدة".into(),
+                label: t(lang, "user.default"),
                 ntuser: def,
                 loaded: false,
                 kind: UserKind::Default,
             });
         } else {
-            warnings.push("ملف المستخدم الافتراضي غير موجود، لن تُطبَّق الإعدادات على الحسابات الجديدة".into());
+            warnings.push(t(lang, "warn.no_default_profile"));
         }
         out.push(ProfileEntry {
             sid: None,
-            label: "شاشة الترحيب".into(),
+            label: t(lang, "user.welcome"),
             ntuser: PathBuf::new(),
             loaded: true,
             kind: UserKind::WelcomeScreen,
@@ -183,8 +192,8 @@ pub fn discover_users(
     (out, warnings)
 }
 
-pub fn mount_all(entries: &[ProfileEntry], loader: Arc<dyn HiveLoader>) -> (Vec<UserTarget>, Mounts, Vec<String>) {
-    let mut mounts = Mounts::none(loader.clone());
+pub fn mount_all(entries: &[ProfileEntry], loader: Arc<dyn HiveLoader>, lang: Lang) -> (Vec<UserTarget>, Mounts, Vec<String>) {
+    let mut mounts = Mounts::none(loader.clone(), lang);
     let mut targets = Vec::new();
     let mut warnings = Vec::new();
     for e in entries {
@@ -202,7 +211,11 @@ pub fn mount_all(entries: &[ProfileEntry], loader: Arc<dyn HiveLoader>) -> (Vec<
         };
         if !e.loaded || user_ref == UserRef::Default {
             if let Err(err) = loader.load(&hive_name, &e.ntuser) {
-                warnings.push(format!("تعذّر فتح إعدادات المستخدم {}: {err}", e.label));
+                warnings.push(tf(
+                    lang,
+                    "warn.hive_load_failed",
+                    &[("name", &e.label), ("error", &err.to_string())],
+                ));
                 continue;
             }
             mounts.names.push(hive_name.clone());
@@ -270,7 +283,7 @@ mod tests {
     #[test]
     fn discovers_current_other_default_welcome() {
         let (r, dir) = setup();
-        let (e, w) = discover_users(&r, CUR, dir.path(), true);
+        let (e, w) = discover_users(&r, CUR, dir.path(), true, Lang::Ar);
         assert!(w.is_empty(), "{w:?}");
         let kinds: Vec<UserKind> = e.iter().map(|x| x.kind).collect();
         assert_eq!(
@@ -286,7 +299,7 @@ mod tests {
     #[test]
     fn current_user_only_mode() {
         let (r, dir) = setup();
-        let (e, _) = discover_users(&r, CUR, dir.path(), false);
+        let (e, _) = discover_users(&r, CUR, dir.path(), false, Lang::Ar);
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].kind, UserKind::Current);
     }
@@ -295,7 +308,7 @@ mod tests {
     fn missing_ntuser_is_warning() {
         let (r, dir) = setup();
         std::fs::remove_file(dir.path().join("sara").join("NTUSER.DAT")).unwrap();
-        let (e, w) = discover_users(&r, CUR, dir.path(), true);
+        let (e, w) = discover_users(&r, CUR, dir.path(), true, Lang::Ar);
         assert!(e.iter().all(|x| x.label != "sara"));
         assert_eq!(w.len(), 1);
         assert!(w[0].contains("sara"));
@@ -304,12 +317,12 @@ mod tests {
     #[test]
     fn mount_failure_is_warning_not_abort() {
         let (r, dir) = setup();
-        let (e, _) = discover_users(&r, CUR, dir.path(), true);
+        let (e, _) = discover_users(&r, CUR, dir.path(), true, Lang::Ar);
         let loader = Arc::new(FakeLoader {
             fail: vec![OTH.into()],
             ..Default::default()
         });
-        let (targets, mounts, w) = mount_all(&e, loader.clone());
+        let (targets, mounts, w) = mount_all(&e, loader.clone(), Lang::Ar);
         assert_eq!(targets.len(), 3);
         assert!(targets.iter().all(|t| t.label != "sara"));
         assert_eq!(w.len(), 1);
@@ -345,24 +358,25 @@ mod tests {
     #[test]
     fn release_retries_and_reports_unload_failures() {
         let (r, dir) = setup();
-        let (e, _) = discover_users(&r, CUR, dir.path(), true);
+        let (e, _) = discover_users(&r, CUR, dir.path(), true, Lang::Ar);
         // first two unload attempts fail, then it works: retry succeeds, no warning
         let l = Arc::new(StickyLoader {
             fail_unloads: 2.into(),
             ..Default::default()
         });
-        let (_t, m, _) = mount_all(&e, l.clone());
+        let (_t, m, _) = mount_all(&e, l.clone(), Lang::Ar);
         assert!(m.release().is_empty());
         assert_eq!(l.unloaded.lock().unwrap().len(), 2);
-        // never works: one Arabic warning per hive
+        // never works: one warning per hive
         let l = Arc::new(StickyLoader {
             fail_unloads: 1000.into(),
             ..Default::default()
         });
-        let (_t, m, _) = mount_all(&e, l.clone());
+        let (_t, m, _) = mount_all(&e, l.clone(), Lang::Ar);
         let w = m.release();
         assert_eq!(w.len(), 2);
-        assert!(w[0].contains("تعذّر إغلاق"));
+        let expected = tf(Lang::Ar, "warn.hive_unload_failed", &[("name", ""), ("error", "")]);
+        assert!(w[0].starts_with(expected.split('(').next().unwrap()));
     }
 
     #[test]
@@ -382,11 +396,11 @@ mod tests {
     #[test]
     fn mounts_unload_on_drop() {
         let (r, dir) = setup();
-        let (e, _) = discover_users(&r, CUR, dir.path(), true);
+        let (e, _) = discover_users(&r, CUR, dir.path(), true, Lang::Ar);
         let loader = Arc::new(FakeLoader::default());
         let l2 = loader.clone();
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            let (_t, _m, _w) = mount_all(&e, l2);
+            let (_t, _m, _w) = mount_all(&e, l2, Lang::Ar);
             panic!("boom");
         }));
         assert!(res.is_err());

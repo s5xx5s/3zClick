@@ -1,10 +1,19 @@
+use super::ADV;
 use crate::ctx::{Ctx, RegLoc, UserKind};
 use crate::registry::RegData;
 use crate::runner::{ps_ok, run_ok};
-use crate::tweak::{param, Applied, Needs, ParamSpec, Params, Section, Tweak, TweakInfo};
+use crate::tweak::{dw, param, reg_tweak, Applied, Needs, ParamSpec, Params, Section, Target, Tweak, TweakInfo};
 use crate::undo::{set_if_diff, UndoRecord};
 
 pub const INTL: &str = "Control Panel\\International";
+
+/// Region tweaks that are plain registry values.
+pub fn reg_tweaks() -> Vec<Box<dyn Tweak>> {
+    vec![reg_tweak(
+        TweakInfo::new("region.seconds", Section::Region, Needs::None).min_build(22000),
+        vec![dw(Target::AllUsers, ADV, "ShowSecondsInSystemClock", 1)],
+    )]
+}
 
 /// `(id, display)` pairs from `tzutil /l`.
 pub fn parse_tzutil_list(out: &str) -> Vec<(String, String)> {
@@ -30,25 +39,9 @@ pub struct RegionFormat;
 
 impl Tweak for RegionFormat {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            "region.format",
-            Section::Region,
-            "صيغة المنطقة: العربية (السعودية)",
-            "يغيّر صيغة التاريخ والأرقام والعملة وأول يوم في الأسبوع. لغة عرض ويندوز لا تتغير.",
-            Needs::Logoff,
-        )
-        .param(ParamSpec::choice(
-            "calendar",
-            "التقويم",
-            &[("hijri", "هجري أم القرى"), ("gregorian", "ميلادي")],
-            "hijri",
-        ))
-        .param(ParamSpec::choice(
-            "digits",
-            "الأرقام",
-            &[("latin", "123"), ("native", "١٢٣")],
-            "latin",
-        ))
+        TweakInfo::new("region.format", Section::Region, Needs::Logoff)
+            .param(ParamSpec::choice("calendar", &["hijri", "gregorian"], "hijri"))
+            .param(ParamSpec::choice("digits", &["latin", "native"], "latin"))
     }
     fn apply(&self, ctx: &Ctx, p: &Params, out: &mut Applied) -> anyhow::Result<()> {
         let info = self.info();
@@ -58,7 +51,9 @@ impl Tweak for RegionFormat {
             "23"
         };
         let digits = if param(&info, p, "digits") == "native" { "2" } else { "1" };
-        let cur = ctx.current_user().ok_or_else(|| anyhow::anyhow!("الحساب الحالي غير متاح"))?;
+        let cur = ctx
+            .current_user()
+            .ok_or_else(|| anyhow::anyhow!(ctx.t("err.current_user_unavailable")))?;
         let loc = RegLoc::user(cur.user_ref.clone(), INTL);
         let key = ctx.key(&loc)?;
 
@@ -110,21 +105,14 @@ pub struct TimeZone;
 
 impl Tweak for TimeZone {
     fn info(&self) -> TweakInfo {
-        TweakInfo::new(
-            "region.timezone",
-            Section::Region,
-            "المنطقة الزمنية",
-            "يضبط المنطقة الزمنية للجهاز.",
-            Needs::None,
-        )
-        .param(ParamSpec::choice("tz", "المنطقة الزمنية", &[], ""))
+        TweakInfo::new("region.timezone", Section::Region, Needs::None).param(ParamSpec::choice("tz", &[], ""))
     }
     fn apply(&self, ctx: &Ctx, p: &Params, out: &mut Applied) -> anyhow::Result<()> {
         let info = self.info();
         let want = param(&info, p, "tz").trim().to_string();
         let cur = run_ok(ctx, "tzutil", &["/g"])?.stdout.trim().to_string();
         if want.is_empty() || want.eq_ignore_ascii_case(&cur) {
-            out.skipped = Some("مطبّق مسبقاً".into());
+            out.skipped = Some(ctx.t("skip.already_applied"));
             return Ok(());
         }
         out.undo.push(UndoRecord::cmd("tzutil", &["/s", &cur]));
@@ -233,7 +221,7 @@ mod tests {
         let p: Params = [("tz".to_string(), "Arab Standard Time".to_string())].into();
         let mut a = Applied::default();
         TimeZone.apply(&ctx, &p, &mut a).unwrap();
-        assert_eq!(a.skipped.as_deref(), Some("مطبّق مسبقاً"));
+        assert_eq!(a.skipped, Some(ctx.t("skip.already_applied")));
         let mut a = Applied::default();
         TimeZone.apply(&ctx, &Params::new(), &mut a).unwrap();
         assert!(a.skipped.is_some());

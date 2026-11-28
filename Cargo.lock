@@ -4725,6 +4725,7 @@ dependencies = [
  "tauri-build",
  "windows 0.61.3",
  "zclick-core",
+ "zclick-i18n",
 ]
 
 [[package]]
@@ -4733,6 +4734,7 @@ version = "1.0.0"
 dependencies = [
  "serde_json",
  "zclick-core",
+ "zclick-i18n",
 ]
 
 [[package]]

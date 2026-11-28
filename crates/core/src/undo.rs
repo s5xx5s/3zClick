@@ -124,12 +124,14 @@ fn undo_one(ctx: &Ctx, r: &UndoRecord) -> anyhow::Result<()> {
         } => {
             let out = ctx.run.run(program, args)?;
             if out.code != 0 && !ignore_failure {
-                anyhow::bail!(
-                    "{} (رمز {}): {}",
-                    crate::runner::joined(program, args),
-                    out.code,
-                    out.stderr.trim()
-                );
+                anyhow::bail!(ctx.tf(
+                    "err.command_failed",
+                    &[
+                        ("command", &crate::runner::joined(program, args)),
+                        ("code", &out.code.to_string()),
+                        ("message", out.stderr.trim()),
+                    ],
+                ));
             }
             Ok(())
         }

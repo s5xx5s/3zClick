@@ -1,12 +1,15 @@
-//! Persistent undo data: `C:\ProgramData\3zClick\undo.json` (+ USB mirror).
+//! Persistent undo data in `C:\ProgramData\3zClick\undo.json`, mirrored next to the tool.
+use crate::tweak::Text;
 use crate::undo::UndoRecord;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use zclick_i18n::{t, tf, Lang};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct UndoEntry {
     pub tweak_id: String,
-    pub title_ar: String,
+    /// Kept as a key so the title follows the language the app is shown in.
+    pub title: Text,
     pub applied_at: String,
     pub records: Vec<UndoRecord>,
 }
@@ -15,6 +18,7 @@ pub struct UndoStore {
     pub entries: Vec<UndoEntry>,
     path: PathBuf,
     mirror: Option<PathBuf>,
+    lang: Lang,
     /// Set when the existing file could not be read: saving would destroy it.
     readonly: bool,
 }
@@ -39,11 +43,12 @@ pub fn now_stamp() -> String {
 }
 
 impl UndoStore {
-    pub fn empty(path: &Path, mirror: Option<&Path>) -> Self {
+    pub fn empty(path: &Path, mirror: Option<&Path>, lang: Lang) -> Self {
         UndoStore {
             entries: vec![],
             path: path.to_path_buf(),
             mirror: mirror.map(Path::to_path_buf),
+            lang,
             readonly: false,
         }
     }
@@ -52,12 +57,12 @@ impl UndoStore {
         self.readonly
     }
 
-    pub fn load(path: &Path, mirror: Option<&Path>) -> (Self, Option<String>) {
-        let mut s = Self::empty(path, mirror);
+    pub fn load(path: &Path, mirror: Option<&Path>, lang: Lang) -> (Self, Option<String>) {
+        let mut s = Self::empty(path, mirror, lang);
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                // Primary gone (e.g. ProgramData cleaned): fall back to this PC's copy on the USB.
+                // Primary gone (e.g. ProgramData cleaned): fall back to this PC's copy in the tool folder.
                 let recovered = mirror
                     .and_then(|m| std::fs::read_to_string(m).ok())
                     .and_then(|t| serde_json::from_str::<Vec<UndoEntry>>(&t).ok())
@@ -65,20 +70,14 @@ impl UndoStore {
                 return match recovered {
                     Some(entries) => {
                         s.entries = entries;
-                        (
-                            s,
-                            Some("ملف التراجع غير موجود في الجهاز، فاستُرجعت بياناته من نسخة الفلاش".into()),
-                        )
+                        (s, Some(t(lang, "warn.store_from_mirror")))
                     }
                     None => (s, None),
                 };
             }
             Err(e) => {
                 s.readonly = true;
-                return (
-                    s,
-                    Some(format!("تعذّر قراءة ملف التراجع ({e}). لن يُطبَّق أي إعداد حتى يُحلّ ذلك.")),
-                );
+                return (s, Some(tf(lang, "warn.store_unreadable", &[("error", &e.to_string())])));
             }
         };
         let parsed = std::str::from_utf8(&bytes)
@@ -94,14 +93,14 @@ impl UndoStore {
                 let bad = path.with_file_name(format!("undo.json.bad-{stamp}"));
                 if std::fs::rename(path, &bad).is_err() {
                     s.readonly = true;
-                    return (s, Some("ملف التراجع تالف ولا يمكن نقله. لن يُطبَّق أي إعداد حتى يُحلّ ذلك.".into()));
+                    return (s, Some(t(lang, "warn.store_corrupt_locked")));
                 }
-                (s, Some("ملف التراجع تالف، تم حفظ نسخة منه وبدء ملف جديد".into()))
+                (s, Some(t(lang, "warn.store_corrupt")))
             }
         }
     }
 
-    pub fn merge(&mut self, tweak_id: &str, title_ar: &str, records: Vec<UndoRecord>) {
+    pub fn merge(&mut self, tweak_id: &str, title: &Text, records: Vec<UndoRecord>) {
         if records.is_empty() {
             return;
         }
@@ -116,7 +115,7 @@ impl UndoStore {
             }
             None => self.entries.push(UndoEntry {
                 tweak_id: tweak_id.into(),
-                title_ar: title_ar.into(),
+                title: title.clone(),
                 applied_at: now_stamp(),
                 records,
             }),
@@ -128,10 +127,10 @@ impl UndoStore {
         Some(self.entries.remove(i))
     }
 
-    /// Writes atomically (temp file + rename). The USB mirror is best-effort.
+    /// Writes atomically (temp file + rename). The mirror is best-effort.
     pub fn save(&self) -> anyhow::Result<()> {
         if self.readonly {
-            anyhow::bail!("ملف التراجع غير قابل للقراءة، لم يُحفظ شيء فوقه");
+            anyhow::bail!(t(self.lang, "err.store_readonly"));
         }
         let text = serde_json::to_string_pretty(&self.entries)?;
         write_atomic(&self.path, &text)?;
@@ -168,6 +167,10 @@ mod tests {
     use crate::ctx::RegLoc;
     use crate::registry::RegData;
 
+    fn title() -> Text {
+        Text::new("tweak.t.title")
+    }
+
     fn rv(name: &str, prev: u32) -> UndoRecord {
         UndoRecord::RegValue {
             loc: RegLoc::machine("A"),
@@ -179,10 +182,10 @@ mod tests {
     #[test]
     fn merge_keeps_oldest_record_per_identity() {
         let d = tempfile::tempdir().unwrap();
-        let mut s = UndoStore::empty(&d.path().join("undo.json"), None);
-        s.merge("t", "T", vec![rv("x", 1)]);
+        let mut s = UndoStore::empty(&d.path().join("undo.json"), None, Lang::Ar);
+        s.merge("t", &title(), vec![rv("x", 1)]);
         let first_at = s.entries[0].applied_at.clone();
-        s.merge("t", "T", vec![rv("x", 0), rv("y", 5)]);
+        s.merge("t", &title(), vec![rv("x", 0), rv("y", 5)]);
         assert_eq!(s.entries.len(), 1);
         assert_eq!(s.entries[0].records, vec![rv("x", 1), rv("y", 5)]);
         assert_eq!(s.entries[0].applied_at, first_at);
@@ -192,12 +195,12 @@ mod tests {
     fn save_and_load_roundtrip_with_mirror() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("pd").join("undo.json");
-        let m = d.path().join("usb").join("backups").join("PC").join("undo.json");
-        let mut s = UndoStore::empty(&p, Some(&m));
-        s.merge("t", "T", vec![rv("x", 1)]);
+        let m = d.path().join("tool").join("backups").join("PC").join("undo.json");
+        let mut s = UndoStore::empty(&p, Some(&m), Lang::Ar);
+        s.merge("t", &title(), vec![rv("x", 1)]);
         s.save().unwrap();
         assert!(m.exists());
-        let (l, w) = UndoStore::load(&p, Some(&m));
+        let (l, w) = UndoStore::load(&p, Some(&m), Lang::Ar);
         assert!(w.is_none());
         assert_eq!(l.entries, s.entries);
     }
@@ -205,7 +208,7 @@ mod tests {
     #[test]
     fn missing_store_is_empty_without_warning() {
         let d = tempfile::tempdir().unwrap();
-        let (l, w) = UndoStore::load(&d.path().join("undo.json"), None);
+        let (l, w) = UndoStore::load(&d.path().join("undo.json"), None, Lang::Ar);
         assert!(l.entries.is_empty());
         assert!(w.is_none());
     }
@@ -215,7 +218,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("undo.json");
         std::fs::write(&p, "{oops").unwrap();
-        let (l, w) = UndoStore::load(&p, None);
+        let (l, w) = UndoStore::load(&p, None, Lang::Ar);
         assert!(l.entries.is_empty());
         assert!(w.is_some());
         let backups: Vec<_> = std::fs::read_dir(d.path())
@@ -232,15 +235,15 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("undo.json");
-        let mut s = UndoStore::empty(&p, None);
-        s.merge("t", "T", vec![rv("x", 1)]);
+        let mut s = UndoStore::empty(&p, None, Lang::Ar);
+        s.merge("t", &title(), vec![rv("x", 1)]);
         s.save().unwrap();
         let before = std::fs::read(&p).unwrap();
         let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
-        let (mut l, w) = UndoStore::load(&p, None);
+        let (mut l, w) = UndoStore::load(&p, None, Lang::Ar);
         assert!(w.is_some());
         assert!(l.is_readonly());
-        l.merge("u", "U", vec![rv("y", 2)]);
+        l.merge("u", &title(), vec![rv("y", 2)]);
         assert!(l.save().is_err());
         drop(lock);
         assert_eq!(std::fs::read(&p).unwrap(), before);
@@ -251,7 +254,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("undo.json");
         std::fs::write(&p, [0xff, 0xfe, 0x00, 0x41]).unwrap();
-        let (l, w) = UndoStore::load(&p, None);
+        let (l, w) = UndoStore::load(&p, None, Lang::Ar);
         assert!(w.is_some() && l.entries.is_empty() && !l.is_readonly());
         assert!(!p.exists());
     }
@@ -260,13 +263,13 @@ mod tests {
     fn missing_primary_recovers_from_mirror() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("pd").join("undo.json");
-        let m = d.path().join("usb").join("undo.json");
-        let mut s = UndoStore::empty(&d.path().join("other.json"), Some(&m));
-        s.merge("t", "T", vec![rv("x", 1)]);
+        let m = d.path().join("tool").join("undo.json");
+        let mut s = UndoStore::empty(&d.path().join("other.json"), Some(&m), Lang::Ar);
+        s.merge("t", &title(), vec![rv("x", 1)]);
         s.save().unwrap();
-        let (l, w) = UndoStore::load(&p, Some(&m));
+        let (l, w) = UndoStore::load(&p, Some(&m), Lang::Ar);
         assert_eq!(l.entries.len(), 1);
-        assert!(w.unwrap().contains("الفلاش"));
+        assert_eq!(w.unwrap(), t(Lang::Ar, "warn.store_from_mirror"));
     }
 
     #[test]
@@ -274,7 +277,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let blocker = d.path().join("file");
         std::fs::write(&blocker, "x").unwrap();
-        let s = UndoStore::empty(&d.path().join("undo.json"), Some(&blocker.join("sub").join("undo.json")));
+        let s = UndoStore::empty(
+            &d.path().join("undo.json"),
+            Some(&blocker.join("sub").join("undo.json")),
+            Lang::Ar,
+        );
         s.save().unwrap();
     }
 }

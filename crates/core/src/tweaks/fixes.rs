@@ -1,12 +1,12 @@
 use crate::ctx::Ctx;
 use crate::tweak::Needs;
 use serde::Serialize;
+use zclick_i18n::{t, Lang};
 
 /// One-shot repairs. They are not tweaks: nothing is recorded and they cannot be undone.
+/// Texts live under `<id>.title` and `<id>.desc`.
 pub struct Fix {
     pub id: &'static str,
-    pub title_ar: &'static str,
-    pub desc_ar: &'static str,
     pub needs: Needs,
     pub run: fn(&Ctx) -> anyhow::Result<String>,
 }
@@ -14,17 +14,17 @@ pub struct Fix {
 #[derive(Serialize, Clone, Debug)]
 pub struct FixView {
     pub id: String,
-    pub title_ar: String,
-    pub desc_ar: String,
+    pub title: String,
+    pub desc: String,
     pub needs: Needs,
 }
 
 impl Fix {
-    pub fn view(&self) -> FixView {
+    pub fn view(&self, lang: Lang) -> FixView {
         FixView {
             id: self.id.into(),
-            title_ar: self.title_ar.into(),
-            desc_ar: self.desc_ar.into(),
+            title: t(lang, &format!("{}.title", self.id)),
+            desc: t(lang, &format!("{}.desc", self.id)),
             needs: self.needs,
         }
     }
@@ -34,22 +34,16 @@ pub fn all_fixes() -> Vec<Fix> {
     vec![
         Fix {
             id: "fix.sfc_dism",
-            title_ar: "فحص ملفات النظام وإصلاحها",
-            desc_ar: "يشغّل DISM ثم SFC لإصلاح ملفات ويندوز التالفة. قد يستغرق ربع ساعة أو أكثر.",
             needs: Needs::Reboot,
             run: sfc_dism,
         },
         Fix {
             id: "fix.network",
-            title_ar: "إعادة ضبط الشبكة",
-            desc_ar: "يعيد ضبط إعدادات الشبكة (winsock وIP) ويمسح ذاكرة DNS. يحتاج إعادة تشغيل.",
             needs: Needs::Reboot,
             run: network,
         },
         Fix {
             id: "fix.windows_update",
-            title_ar: "إصلاح Windows Update",
-            desc_ar: "يوقف خدمات التحديث، ويعيد تسمية مجلدات التحديث العالقة، ثم يشغّل الخدمات من جديد.",
             needs: Needs::None,
             run: windows_update,
         },
@@ -88,7 +82,7 @@ fn network(ctx: &Ctx) -> anyhow::Result<String> {
     ] {
         out.push(run_report(ctx, p, args, 2)?);
     }
-    out.push("أعد تشغيل الجهاز لإكمال الإصلاح.".into());
+    out.push(ctx.t("fix.out.restart"));
     Ok(out.join("\n\n"))
 }
 
@@ -113,17 +107,17 @@ fn windows_update(ctx: &Ctx) -> anyhow::Result<String> {
             continue;
         }
         match std::fs::rename(&dir, &to) {
-            Ok(()) => out.push(format!("تمت إعادة تسمية {name}")),
-            Err(e) => out.push(format!("تعذّرت إعادة تسمية {name}: {e}")),
+            Ok(()) => out.push(ctx.tf("fix.out.renamed", &[("name", &name)])),
+            Err(e) => out.push(ctx.tf("fix.out.rename_failed", &[("name", &name), ("error", &e.to_string())])),
         }
     }
     for s in SERVICES {
         let o = ctx.run.run("net", &["start".into(), s.into()])?;
         if o.code != 0 {
-            out.push(format!("تعذّر تشغيل خدمة {s}"));
+            out.push(ctx.tf("fix.out.service_failed", &[("name", s)]));
         }
     }
-    out.push("انتهى. جرّب البحث عن التحديثات من جديد.".into());
+    out.push(ctx.t("fix.out.done_update"));
     Ok(out.join("\n"))
 }
 

@@ -4,6 +4,7 @@ use crate::runner::Runner;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use zclick_i18n::Lang;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UserRef {
@@ -70,7 +71,7 @@ pub struct SysPaths {
     pub users_root: PathBuf,
 }
 
-/// Win32 side effects that are neither registry nor process launches.
+/// Win32 side effects that are neither registry writes nor process launches.
 pub trait Native: Send + Sync {
     fn add_font(&self, path: &Path) -> anyhow::Result<()>;
     fn remove_font(&self, path: &Path) -> anyhow::Result<()>;
@@ -101,7 +102,9 @@ impl Native for FakeNative {
     }
 }
 
+/// Everything a tweak may touch, so tests and dry runs can swap each part.
 pub struct Ctx {
+    pub lang: Lang,
     pub reg: Arc<dyn Registry>,
     pub run: Arc<dyn Runner>,
     pub native: Arc<dyn Native>,
@@ -126,7 +129,7 @@ impl Ctx {
                     .users
                     .iter()
                     .find(|t| &t.user_ref == u)
-                    .ok_or_else(|| anyhow::anyhow!("المستخدم غير متاح: {:?}", u))?;
+                    .ok_or_else(|| anyhow::anyhow!(self.tf("err.user_unavailable", &[("user", &format!("{u:?}"))])))?;
                 Ok(KeyPath::new(Hive::Hku(t.hive_name.clone()), loc.path.clone()))
             }
         }
@@ -142,6 +145,16 @@ impl Ctx {
 
     pub fn log(&self, s: &str) {
         self.log.line(s);
+    }
+
+    /// Catalog text in the session language.
+    pub fn t(&self, key: &str) -> String {
+        zclick_i18n::t(self.lang, key)
+    }
+
+    /// Catalog text with `{name}` placeholders filled in.
+    pub fn tf(&self, key: &str, args: &[(&str, &str)]) -> String {
+        zclick_i18n::tf(self.lang, key, args)
     }
 }
 
@@ -183,7 +196,7 @@ pub mod testutil {
             },
             UserTarget {
                 kind: UserKind::WelcomeScreen,
-                label: "شاشة الترحيب".into(),
+                label: "Welcome screen".into(),
                 user_ref: UserRef::WelcomeScreen,
                 hive_name: ".DEFAULT".into(),
             },
@@ -205,9 +218,10 @@ pub mod testutil {
         for p in [&paths.windows, &paths.program_files, &paths.program_data, &paths.users_root] {
             std::fs::create_dir_all(p).unwrap();
         }
-        let base = root.join("usb");
+        let base = root.join("tool");
         std::fs::create_dir_all(&base).unwrap();
         let ctx = Ctx {
+            lang: Lang::Ar,
             reg: reg.clone(),
             run: run.clone(),
             native: native.clone(),

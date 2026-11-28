@@ -4,6 +4,8 @@
 //!   zclick-cli apply <id>... [--dry-run] [--current-user-only] [--param id.key=value]... [--base DIR]
 //!   zclick-cli roundtrip <id> [--current-user-only] [--param id.key=value]... [--base DIR]
 //!   zclick-cli undo <id> [--base DIR]
+//!
+//! `--lang ar|en` picks the message language (default: the Windows display language).
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use zclick_core::ctx::{Ctx, RegLoc};
@@ -12,6 +14,7 @@ use zclick_core::registry::RegData;
 use zclick_core::session::Session;
 use zclick_core::tweak::{target_locs, Params, Tweak};
 use zclick_core::tweaks;
+use zclick_i18n::Lang;
 
 struct Args {
     cmd: String,
@@ -20,6 +23,7 @@ struct Args {
     current_only: bool,
     params: BTreeMap<String, Params>,
     base: PathBuf,
+    lang: Lang,
 }
 
 fn parse() -> Result<Args, String> {
@@ -32,11 +36,16 @@ fn parse() -> Result<Args, String> {
         current_only: false,
         params: BTreeMap::new(),
         base: std::env::current_dir().map_err(|e| e.to_string())?,
+        lang: zclick_i18n::system_lang(),
     };
     while let Some(x) = it.next() {
         match x.as_str() {
             "--dry-run" => a.dry = true,
             "--current-user-only" => a.current_only = true,
+            "--lang" => {
+                let code = it.next().ok_or("--lang needs ar or en")?;
+                a.lang = Lang::from_code(&code).ok_or("--lang needs ar or en")?;
+            }
             "--base" => a.base = PathBuf::from(it.next().ok_or("--base needs a path")?),
             "--param" => {
                 let kv = it.next().ok_or("--param needs id.key=value")?;
@@ -83,14 +92,14 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let session = match Session::new(&a.base, a.dry) {
+    let session = match Session::new(&a.base, a.dry, a.lang) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("session: {e:#}");
             std::process::exit(1);
         }
     };
-    let (all, warnings) = tweaks::all(&a.base);
+    let (all, warnings) = tweaks::all(&a.base, a.lang);
     for w in warnings {
         eprintln!("warning: {w}");
     }
@@ -115,7 +124,7 @@ fn main() {
         "list" => {
             for t in &all {
                 let i = t.info();
-                println!("{}\t{:?}\t{}", i.id, i.section, i.title_ar);
+                println!("{}\t{:?}\t{}", i.id, i.section, i.title.render(a.lang));
             }
         }
         "apply" => {

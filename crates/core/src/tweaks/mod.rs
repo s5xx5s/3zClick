@@ -1,5 +1,6 @@
 use crate::tweak::Tweak;
 use std::path::Path;
+use zclick_i18n::Lang;
 
 pub mod appearance;
 pub mod apps;
@@ -16,18 +17,17 @@ pub mod updates;
 
 pub const ADV: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
 
-/// Every tweak, in UI section order, plus warnings (e.g. a broken apps.json).
-pub fn all(base_dir: &Path) -> (Vec<Box<dyn Tweak>>, Vec<String>) {
-    let mut warnings = Vec::new();
-    let mut v: Vec<Box<dyn Tweak>> = Vec::new();
-    v.push(Box::new(language::AddArabic));
-    v.push(Box::new(language::SwitchHotkey));
-    v.push(Box::new(rightalt::RightAltFix));
-    v.push(Box::new(keyflip::KeyFlipInstall));
+/// Every tweak in UI section order, plus warnings in `lang` (such as a broken apps.json).
+pub fn all(base_dir: &Path, lang: Lang) -> (Vec<Box<dyn Tweak>>, Vec<String>) {
+    let (apps, apps_warning) = apps::app_tweaks(base_dir, lang);
+    let mut v: Vec<Box<dyn Tweak>> = vec![
+        Box::new(language::AddArabic),
+        Box::new(language::SwitchHotkey),
+        Box::new(rightalt::RightAltFix),
+        Box::new(keyflip::KeyFlipInstall),
+    ];
     v.extend(appearance::tweaks());
-    let (apps, w) = apps::app_tweaks(base_dir);
     v.extend(apps);
-    warnings.extend(w);
     v.push(Box::new(privacy::Bloat));
     v.push(Box::new(privacy::Telemetry));
     v.extend(privacy::reg_tweaks());
@@ -35,24 +35,16 @@ pub fn all(base_dir: &Path) -> (Vec<Box<dyn Tweak>>, Vec<String>) {
     v.push(Box::new(performance::PowerPlan));
     v.push(Box::new(performance::HibernateOff));
     v.push(Box::new(performance::Dns));
-    v.extend(
-        typing::tweaks()
-            .into_iter()
-            .filter(|t| t.info().section == crate::tweak::Section::Typing),
-    );
+    v.extend(typing::tweaks());
     v.push(Box::new(region::RegionFormat));
     v.push(Box::new(region::TimeZone));
-    v.extend(
-        typing::tweaks()
-            .into_iter()
-            .filter(|t| t.info().section == crate::tweak::Section::Region),
-    );
+    v.extend(region::reg_tweaks());
     v.push(Box::new(carry::WifiImport));
     v.push(Box::new(carry::Fonts));
     v.push(Box::new(carry::Wallpaper));
     v.push(Box::new(carry::Rename));
     v.extend(updates::tweaks());
-    (v, warnings)
+    (v, apps_warning.into_iter().collect())
 }
 
 #[cfg(test)]
@@ -89,21 +81,55 @@ mod tests {
     #[test]
     fn registry_tweaks_exist() {
         let d = tempfile::tempdir().unwrap();
-        let (all, _) = all(d.path());
+        let (all, _) = all(d.path(), Lang::Ar);
         for id in REG_IDS {
             let t = all
                 .iter()
                 .find(|t| t.info().id == *id)
                 .unwrap_or_else(|| panic!("missing {id}"));
             assert!(t.reg_values().is_some_and(|v| !v.is_empty()), "{id} has no values");
-            assert!(!t.info().title_ar.is_empty() && !t.info().desc_ar.is_empty(), "{id} text");
         }
+    }
+
+    #[test]
+    fn every_tweak_has_title_and_desc_in_both_languages() {
+        use crate::tweak::ParamKind;
+        use zclick_i18n::lookup;
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let (all, warnings) = all(&base, Lang::Ar);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let mut missing = vec![];
+        for lang in Lang::ALL {
+            let mut need = |key: String| {
+                if lookup(lang, &key).is_none() {
+                    missing.push(format!("{}:{key}", lang.code()));
+                }
+            };
+            for t in &all {
+                let info = t.info();
+                need(info.title.key.clone());
+                need(info.desc.key.clone());
+                for p in &info.params {
+                    need(format!("param.{}.{}", info.id, p.key));
+                    if let ParamKind::Choice { options, .. } = &p.kind {
+                        for o in options {
+                            need(format!("opt.{}.{}.{o}", info.id, p.key));
+                        }
+                    }
+                }
+            }
+            for f in fixes::all_fixes() {
+                need(format!("{}.title", f.id));
+                need(format!("{}.desc", f.id));
+            }
+        }
+        assert!(missing.is_empty(), "missing keys: {missing:?}");
     }
 
     #[test]
     fn registry_tweaks_apply_and_undo_cleanly() {
         let d = tempfile::tempdir().unwrap();
-        let (all, _) = all(d.path());
+        let (all, _) = all(d.path(), Lang::Ar);
         for t in all.iter().filter(|t| t.reg_values().is_some()) {
             let (ctx, f) = fake();
             // realistic seed: Explorer key exists with a non-default value for the current user
@@ -133,7 +159,7 @@ mod tests {
     #[test]
     fn classic_menu_undo_removes_clsid_key() {
         let d = tempfile::tempdir().unwrap();
-        let (all, _) = all(d.path());
+        let (all, _) = all(d.path(), Lang::Ar);
         let t = all.iter().find(|t| t.info().id == "look.classic_menu").unwrap();
         let (ctx, f) = fake();
         f.reg.create_key(&KeyPath::hku(CUR, "Software\\Classes\\CLSID"));
