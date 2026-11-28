@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "zclick-core"
 version.workspace = true
 edition.workspace = true

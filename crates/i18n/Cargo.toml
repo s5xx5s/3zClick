@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "zclick-i18n"
 description = "Arabic and English text catalogs for 3zClick."
 version.workspace = true

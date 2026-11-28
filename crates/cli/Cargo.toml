@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "zclick-cli"
 description = "Developer tool: list, dry-run and round-trip 3zClick tweaks from a console."
 version.workspace = true
