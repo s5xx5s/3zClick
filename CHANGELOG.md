@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.2 — 2026-11-29
+
+- Registry writes ask only for read and write access, so settings such as *Hide Widgets* work on PCs
+  where those keys allow changing values but not permissions.
+- A refused registry write now names the key and the likely cause, in Arabic or English.
+- App-removal notes are grouped into one line per kind, and long notes stay inside the results window.
+
 ## 1.0.1 — 2026-11-28
 
 - Warnings found at start (user hives left open, undo data problems) now switch language with the app.
