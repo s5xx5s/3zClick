@@ -414,7 +414,7 @@ function markItem(item) {
   const [kind, reason] = statusOf(item.status);
   li.className = 'st-' + kind;
   li.querySelector('.icon').textContent = ICON[kind];
-  li.querySelector('.reason').textContent = [reason, ...(item.notes || [])].filter(Boolean).join(' — ');
+  li.querySelector('.reason').textContent = [reason, ...(item.notes || [])].filter(Boolean).join('\n');
 }
 
 let cancelRequested = false;

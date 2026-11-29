@@ -73,11 +73,23 @@ pub fn set_value(ctx: &Ctx, loc: &RegLoc, name: &str, d: RegData, undo: &mut Vec
         name: name.into(),
         previous,
     });
-    ctx.reg.set(&key, name, &d)?;
+    ctx.reg.set(&key, name, &d).map_err(|e| access_error(ctx, &key, e))?;
     if !ctx.dry_run {
         ctx.log(&format!("REG {:?}\\{} [{}] = {:?}", key.hive, key.path, name, d));
     }
     Ok(())
+}
+
+/// Explains a refused registry write in the user's language; other errors pass through.
+fn access_error(ctx: &Ctx, key: &crate::registry::KeyPath, e: anyhow::Error) -> anyhow::Error {
+    let denied = e
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|io| io.kind() == std::io::ErrorKind::PermissionDenied);
+    if denied {
+        anyhow::anyhow!(ctx.tf("err.registry_denied", &[("key", &key.to_string())]))
+    } else {
+        e
+    }
 }
 
 /// `set_value`, skipped when the value already equals `d`.
@@ -153,6 +165,17 @@ mod tests {
     use super::*;
     use crate::ctx::testutil::fake;
     use crate::registry::{KeyPath, Registry};
+
+    #[test]
+    fn refused_write_names_the_key_in_the_users_language() {
+        let (ctx, f) = fake();
+        let path = r"SOFTWARE\Policies\Microsoft\Dsh";
+        f.reg.lock_key(&KeyPath::hklm(path));
+        let mut undo = vec![];
+        let e = set_value(&ctx, &RegLoc::machine(path), "x", RegData::Dword(0), &mut undo).unwrap_err();
+        let key = format!(r"HKLM\{path}");
+        assert_eq!(e.to_string(), ctx.tf("err.registry_denied", &[("key", &key)]));
+    }
 
     #[test]
     fn set_value_records_previous_value() {

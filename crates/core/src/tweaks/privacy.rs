@@ -119,10 +119,10 @@ impl Tweak for Bloat {
 
         let after = installed_packages(ctx)?;
         let mut removed = 0;
-        let mut notes = Vec::new();
+        let (mut failed, mut not_restorable) = (Vec::new(), Vec::new());
         for e in &targets {
             if after.contains(&e.name.to_lowercase()) {
-                notes.push(ctx.tf("note.bloat_failed", &[("name", &e.name)]));
+                failed.push(e.name.as_str());
                 if let Some(id) = &e.store_id {
                     let record = reinstall_record(id);
                     out.undo.retain(|x| x != &record);
@@ -130,13 +130,21 @@ impl Tweak for Bloat {
             } else {
                 removed += 1;
                 if e.store_id.is_none() {
-                    notes.push(ctx.tf("note.bloat_not_restorable", &[("name", &e.name)]));
+                    not_restorable.push(e.name.as_str());
                 }
             }
         }
         out.notes
             .push(ctx.tf("note.bloat_removed", &[("count", &removed.to_string())]));
-        out.notes.extend(notes);
+        // One line per kind of problem, however many apps it concerns.
+        let sep = ctx.t("list.sep");
+        if !failed.is_empty() {
+            out.notes.push(ctx.tf("note.bloat_failed", &[("names", &failed.join(&sep))]));
+        }
+        if !not_restorable.is_empty() {
+            out.notes
+                .push(ctx.tf("note.bloat_not_restorable", &[("names", &not_restorable.join(&sep))]));
+        }
         if removed == 0 {
             anyhow::bail!(ctx.tf(
                 "err.bloat_none_removed",
@@ -393,7 +401,7 @@ mod tests {
         let mut a = Applied::default();
         Bloat.apply(&ctx, &Params::new(), &mut a).unwrap();
         assert_eq!(a.notes[0], tf(Lang::Ar, "note.bloat_removed", &[("count", "1")]));
-        assert!(a.notes.contains(&tf(Lang::Ar, "note.bloat_failed", &[("name", "B.Two")])));
+        assert!(a.notes.contains(&tf(Lang::Ar, "note.bloat_failed", &[("names", "B.Two")])));
         assert_eq!(a.undo.len(), 1);
         match &a.undo[0] {
             UndoRecord::Command { args, .. } => assert!(args.contains(&"ID1".to_string())),

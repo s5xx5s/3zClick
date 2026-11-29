@@ -25,6 +25,16 @@ pub struct KeyPath {
     pub path: String,
 }
 
+/// As regedit shows it, such as `HKLM\SOFTWARE\Policies`.
+impl std::fmt::Display for KeyPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.hive {
+            Hive::Hklm => write!(f, "HKLM\\{}", self.path),
+            Hive::Hku(user) => write!(f, "HKU\\{user}\\{}", self.path),
+        }
+    }
+}
+
 impl KeyPath {
     pub fn new(hive: Hive, path: impl Into<String>) -> Self {
         KeyPath { hive, path: path.into() }
@@ -79,6 +89,8 @@ struct Node {
 pub struct FakeRegistry {
     // key: "<hive tag>|<normalized path>"; hive roots (empty path) always exist.
     keys: Mutex<BTreeMap<String, Node>>,
+    /// Keys whose values can't be written, as when Windows refuses access.
+    locked: Mutex<Vec<String>>,
 }
 
 pub type Snapshot = BTreeMap<String, BTreeMap<String, RegData>>;
@@ -105,6 +117,11 @@ impl FakeRegistry {
                 )
             })
             .collect()
+    }
+
+    /// Makes writes to `k` fail with "access denied".
+    pub fn lock_key(&self, k: &KeyPath) {
+        self.locked.lock().unwrap().push(Self::id(k));
     }
 
     pub fn create_key(&self, k: &KeyPath) {
@@ -143,6 +160,9 @@ impl Registry for FakeRegistry {
     }
 
     fn set(&self, k: &KeyPath, name: &str, d: &RegData) -> anyhow::Result<()> {
+        if self.locked.lock().unwrap().contains(&Self::id(k)) {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+        }
         let mut keys = self.keys.lock().unwrap();
         if norm(&k.path).is_empty() {
             anyhow::bail!("cannot set values on a hive root in FakeRegistry");

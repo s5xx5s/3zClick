@@ -115,7 +115,9 @@ impl Registry for WinRegistry {
 
     fn set(&self, k: &KeyPath, name: &str, d: &RegData) -> anyhow::Result<()> {
         let (root, p) = split(k);
-        let (key, _) = root.create_subkey(&p)?;
+        // Read and write only: full access also asks for the right to change the key's permissions
+        // and owner, which Windows refuses on keys whose ACL allows writing values but nothing more.
+        let (key, _) = root.create_subkey_with_flags(&p, KEY_READ | KEY_WRITE)?;
         key.set_raw_value(name, &to_raw(d))?;
         Ok(())
     }
