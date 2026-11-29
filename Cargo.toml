@@ -4,7 +4,7 @@ members = ["crates/i18n", "crates/core", "crates/keyflip", "crates/app", "crates
 
 [workspace.package]
 edition = "2021"
-version = "1.0.2"
+version = "1.0.3"
 license = "MIT"
 authors = ["s5xx5s"]
 repository = "https://github.com/s5xx5s/3zClick"

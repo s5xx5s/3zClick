@@ -4715,7 +4715,7 @@ dependencies = [
 
 [[package]]
 name = "zclick-app"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4730,7 +4730,7 @@ dependencies = [
 
 [[package]]
 name = "zclick-cli"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "serde_json",
  "zclick-core",
@@ -4739,7 +4739,7 @@ dependencies = [
 
 [[package]]
 name = "zclick-core"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4754,7 +4754,7 @@ dependencies = [
 
 [[package]]
 name = "zclick-i18n"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -4763,7 +4763,7 @@ dependencies = [
 
 [[package]]
 name = "zclick-keyflip"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "serde",

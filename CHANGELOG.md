@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.3 — 2026-11-29
+
+- Removing preinstalled apps skips apps Windows marks as part of the system.
+- Tips (Microsoft.Getstarted) is no longer in the default removal list: current Windows 11 restores it.
+- When no app could be removed, the run shows one clear message, and Windows' reason goes to the log.
+
 ## 1.0.2 — 2026-11-29
 
 - Registry writes ask only for read and write access, so settings such as *Hide Widgets* work on PCs
