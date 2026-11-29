@@ -11,7 +11,7 @@
   "err.apps_json_write": "Could not save config\\apps.json: {error}",
   "err.bloat_invalid": "bloat.json is not valid: {error}",
   "err.bloat_missing": "config\\bloat.json was not found next to the program",
-  "err.bloat_none_removed": "No app was removed: {details}",
+  "err.bloat_none_removed": "No app was removed. Could not remove: {names}",
   "err.cannot_start": "Could not start {program}: {error}",
   "err.command_failed": "{command} (code {code}) {message}",
   "err.create_power_plan": "Could not create the High performance plan",

@@ -50,14 +50,16 @@ pub struct BloatEntry {
 
 pub struct Bloat;
 
-pub const LIST_APPX: &str = "Get-AppxPackage -AllUsers | Select-Object -ExpandProperty Name -Unique";
+/// Apps Windows marks as part of the system are left out: they can't be removed.
+pub const LIST_APPX: &str =
+    "Get-AppxPackage -AllUsers | Where-Object { -not $_.NonRemovable } | Select-Object -ExpandProperty Name -Unique";
 pub const LIST_PROVISIONED: &str = "Get-AppxProvisionedPackage -Online | Select-Object -ExpandProperty DisplayName";
 
 pub fn remove_script(name: &str) -> String {
     let n = name.replace('\'', "''");
     format!(
-        "Get-AppxPackage -AllUsers -Name '{n}' | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue; \
-         Get-AppxProvisionedPackage -Online | Where-Object DisplayName -eq '{n}' | Remove-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Out-Null"
+        "Get-AppxPackage -AllUsers -Name '{n}' | Remove-AppxPackage -AllUsers -ErrorAction Continue; \
+         Get-AppxProvisionedPackage -Online | Where-Object DisplayName -eq '{n}' | Remove-AppxProvisionedPackage -Online -ErrorAction Continue | Out-Null"
     )
 }
 
@@ -113,8 +115,11 @@ impl Tweak for Bloat {
             if let Some(id) = &e.store_id {
                 out.undo.push(reinstall_record(id));
             }
-            // The script exits 0 even when removal fails, so success is checked below.
-            ps(ctx, &remove_script(&e.name))?;
+            // Errors don't stop the script, so success is checked below; Windows' reason goes to the log.
+            let o = ps(ctx, &remove_script(&e.name))?;
+            if let Some(reason) = crate::runner::first_line(&o.stderr) {
+                ctx.log(&format!("removing {}: {reason}", e.name));
+            }
         }
 
         let after = installed_packages(ctx)?;
@@ -134,22 +139,20 @@ impl Tweak for Bloat {
                 }
             }
         }
+        let sep = ctx.t("list.sep");
+        if removed == 0 {
+            // One message, without the notes repeating it.
+            anyhow::bail!(ctx.tf("err.bloat_none_removed", &[("names", &failed.join(&sep))]));
+        }
         out.notes
             .push(ctx.tf("note.bloat_removed", &[("count", &removed.to_string())]));
         // One line per kind of problem, however many apps it concerns.
-        let sep = ctx.t("list.sep");
         if !failed.is_empty() {
             out.notes.push(ctx.tf("note.bloat_failed", &[("names", &failed.join(&sep))]));
         }
         if !not_restorable.is_empty() {
             out.notes
                 .push(ctx.tf("note.bloat_not_restorable", &[("names", &not_restorable.join(&sep))]));
-        }
-        if removed == 0 {
-            anyhow::bail!(ctx.tf(
-                "err.bloat_none_removed",
-                &[("details", &out.notes[1..].join(&ctx.t("list.sep")))]
-            ));
         }
         Ok(())
     }
@@ -385,6 +388,25 @@ mod tests {
         assert_eq!(a.notes[0], tf(Lang::Ar, "note.bloat_removed", &[("count", "2")]));
         assert!(a.notes.iter().any(|n| n.contains("Microsoft.People")));
         assert_eq!(*appx.present.lock().unwrap(), vec!["Microsoft.WindowsCalculator".to_string()]);
+    }
+
+    #[test]
+    fn nothing_removed_is_one_message_without_repeated_notes() {
+        let (mut ctx, _f) = fake();
+        write_bloat(&ctx, r#"[{"name":"B.Two","store_id":null}]"#);
+        ctx.run = std::sync::Arc::new(Appx {
+            present: std::sync::Mutex::new(vec!["B.Two".into()]),
+            stubborn: vec!["B.Two".into()],
+        });
+        let mut a = Applied::default();
+        let e = Bloat.apply(&ctx, &Params::new(), &mut a).unwrap_err();
+        assert_eq!(e.to_string(), tf(Lang::Ar, "err.bloat_none_removed", &[("names", "B.Two")]));
+        assert!(a.notes.is_empty());
+    }
+
+    #[test]
+    fn system_apps_are_not_listed_for_removal() {
+        assert!(LIST_APPX.contains("NonRemovable"));
     }
 
     #[test]

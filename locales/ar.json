@@ -11,7 +11,7 @@
   "err.apps_json_write": "تعذّر حفظ config\\apps.json: {error}",
   "err.bloat_invalid": "ملف bloat.json غير صالح: {error}",
   "err.bloat_missing": "ملف config\\bloat.json غير موجود بجانب البرنامج",
-  "err.bloat_none_removed": "لم يُزَل أي برنامج: {details}",
+  "err.bloat_none_removed": "لم يُزَل أي برنامج. تعذّرت إزالة: {names}",
   "err.cannot_start": "تعذّر تشغيل {program}: {error}",
   "err.command_failed": "{command} (رمز {code}) {message}",
   "err.create_power_plan": "تعذّر إنشاء خطة الأداء العالي",
